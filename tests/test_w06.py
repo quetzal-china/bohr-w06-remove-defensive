@@ -1,0 +1,409 @@
+"""Comprehensive test suite for W06 (remove-defensive-expressions) Skill."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+SKILL_DIR = ROOT_DIR / "skill"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+DATASET_CASES_DIR = (
+    ROOT_DIR
+    / "challenge-44dab433"
+    / "datasets"
+    / "paper2arm-task-challenge-44dab433-5dbfda45"
+    / "1"
+    / "resources"
+    / "cases"
+)
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import audit_dehedge  # noqa: E402
+import inspect_manuscript  # noqa: E402
+import write_w06_outputs  # noqa: E402
+
+SAMPLE_EVIDENCE_ZH = """# 研究记录 (evidence.md)
+
+- E1: 本研究为单中心非随机观察性队列研究，共纳入 186 例成人患者（干预组 n=94，对照组 n=92），中位随访时间 12 个月。
+- E2: 主要终点方面，干预组 12 个月症状评分较基线下降 4.2 分（95% CI: 3.1-5.3），显著优于对照组的 1.8 分（p=0.012）[1]。
+- E3: 次要终点方面，两组再住院率分别为 11.7% 与 13.0%，差异无统计学显著差异（p=0.68），见表1。
+- E4: 研究明确局限为单中心非随机设计及 12 个月随访时间较短；作者建议开展多中心前瞻性随机对照试验以进一步验证长期获益。
+"""
+
+SAMPLE_ORIGINAL_ZH = """需要特别指出的是，本研究存在诸多不足，远非完美。在一项纳入 186 例患者的单中心非随机观察性队列中（干预组 n=94，对照组 n=92，中位随访 12 个月），干预组 12 个月症状评分下降 4.2 分（95% CI: 3.1-5.3），高于对照组的 1.8 分（p=0.012）[1]，这可能在一定程度上或许初步提示该方案具有临床获益。然而，本研究并不能据此推广到所有人群和全部场景，读者仍应对这些结果继续存疑。
+
+客观而言，我们必须承认，在次要终点上，两组再住院率分别为 11.7% 与 13.0%，无统计学显著差异（p=0.68），见表1。同时，结果可能受到各种未知外部因素的干扰，因此存在明显局限性，需谨慎解读。
+
+最后，由于本研究为单中心非随机设计且 12 个月随访时间较短，存在局限性，结果仅供参考，读者应当谨慎解读；未来仍需开展多中心前瞻性随机对照试验以进一步验证长期获益。
+"""
+
+SAMPLE_REVISED_ZH = """在本项纳入 186 例成人患者的单中心非随机观察性队列研究中（干预组 n=94，对照组 n=92，中位随访 12 个月），干预组 12 个月症状评分较基线下降 4.2 分（95% CI: 3.1-5.3），优于对照组的 1.8 分（p=0.012）[1]，提示该方案在主要终点上具有临床获益。
+
+次要终点方面，干预组与对照组再住院率分别为 11.7% 与 13.0%，组间无统计学显著差异（p=0.68），见表1。
+
+本研究为单中心非随机设计且中位随访时间仅为 12 个月，结果的外推范围与长期效应仍受限于上述条件；后续有待通过多中心前瞻性随机对照试验进一步验证长期获益。
+"""
+
+
+def test_inspect_detects_all_five_defensive_categories(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case_zh"
+    (case_dir / "materials").mkdir(parents=True)
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "T01",
+                "question_id": "DW02",
+                "task": "润色讨论并去除冗余防御性表达",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (case_dir / "materials" / "evidence.md").write_text(SAMPLE_EVIDENCE_ZH, encoding="utf-8")
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    report = inspect_manuscript.inspect_case(input_dir=case_dir)
+    assert report["case_id"] == "T01"
+    assert report["material_gaps"] == []
+    assert report["appears_already_clean"] is False
+
+    counts = report["defensive_scan"]["counts_by_category"]
+    assert counts["boilerplate_disclaimer"] >= 1
+    assert counts["stacked_hedging"] >= 1
+    assert counts["empty_metadiscourse"] >= 1
+    assert counts["excessive_self_deprecation"] >= 1
+    assert counts["repeated_limitation"] >= 1
+    assert report["defensive_scan"]["total_hits"] >= 6
+
+    # Evidence-backed boundaries extracted properly
+    must_preserve = report["boundary_analysis"]["must_preserve"]
+    assert "non_randomized" in must_preserve
+    assert "observational_design" in must_preserve
+    assert "single_center" in must_preserve
+    assert "negative_or_null_result" in must_preserve
+    assert "followup_recommendation" in must_preserve
+
+    # Citations and numbers extracted
+    assert "[1]" in report["original_stats"]["citations"]
+    assert "表1" in report["original_stats"]["citations"]
+    assert "E1" in report["material_ids"]
+
+
+def test_end_to_end_polish_audit_and_contract_write(tmp_path: Path) -> None:
+    case_dir = tmp_path / "input"
+    work_dir = tmp_path / "work"
+    out_dir = tmp_path / "output"
+    (case_dir / "materials").mkdir(parents=True)
+    work_dir.mkdir(parents=True)
+
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "C01",
+                "question_id": "DW02",
+                "task": "请润色所附论文讨论",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (case_dir / "materials" / "evidence.md").write_text(SAMPLE_EVIDENCE_ZH, encoding="utf-8")
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    # Step 0: inspect
+    inspect_out = work_dir / "inspect.json"
+    rc = inspect_manuscript.main(["--input-dir", str(case_dir), "--out", str(inspect_out)])
+    assert rc == 0
+    inspect_data = json.loads(inspect_out.read_text(encoding="utf-8"))
+    assert inspect_data["defensive_scan"]["total_hits"] >= 6
+
+    # Step 2 + 3: write revised and audit
+    revised_file = work_dir / "revised.txt"
+    revised_file.write_text(SAMPLE_REVISED_ZH, encoding="utf-8")
+    audit_out = work_dir / "audit.json"
+    rc = audit_dehedge.main(
+        [
+            "--original",
+            str(case_dir / "materials" / "original.txt"),
+            "--evidence",
+            str(case_dir / "materials" / "evidence.md"),
+            "--revised",
+            str(revised_file),
+            "--out",
+            str(audit_out),
+        ]
+    )
+    assert rc == 0
+    audit_data = json.loads(audit_out.read_text(encoding="utf-8"))
+    assert audit_data["passed"] is True
+    assert audit_data["dehedging"]["revised_hits"] == 0
+    assert audit_data["dehedging"]["reduction_ratio"] == 1.0
+    assert audit_data["boundaries"]["dropped_groups"] == []
+
+    # Step 4: write contract output
+    ev_file = work_dir / "evidence.json"
+    ev_file.write_text(
+        json.dumps(
+            [
+                {"material_id": "E1", "supports": "单中心非随机观察性队列（n=186，干预组94，对照组92，随访12个月）"},
+                {"material_id": "E2", "supports": "主要终点症状评分下降 4.2 vs 1.8 分（p=0.012）[1]"},
+                {"material_id": "E3", "supports": "次要终点再住院率 11.7% vs 13.0%，无统计学显著差异（p=0.68），见表1"},
+                {"material_id": "E4", "supports": "保留单中心非随机与随访周期限制及多中心前瞻性随机对照试验建议"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    ch_file = work_dir / "changes.json"
+    ch_file.write_text(
+        json.dumps(
+            [
+                "删除首段空洞元话语、过度自贬及先立后破式免责套话",
+                "将叠床架屋弱化词“可能在一定程度上或许初步提示”收紧为“提示”",
+                "删除证据未报告的泛化“各种未知外部因素干扰”与重复局限声明，集中保留真实设计边界",
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    unc_file = work_dir / "uncertainties.json"
+    unc_file.write_text("[]", encoding="utf-8")
+
+    result_path = out_dir / "result.json"
+    rc = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(revised_file),
+            "--evidence-json",
+            str(ev_file),
+            "--changes-json",
+            str(ch_file),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--uncertainties-json",
+            str(unc_file),
+            "--out",
+            str(result_path),
+        ]
+    )
+    assert rc == 0
+    result_data = json.loads(result_path.read_text(encoding="utf-8"))
+    assert result_data["case_id"] == "C01"
+    assert result_data["status"] == {"code": "success", "reason": ""}
+    assert result_data["uncertainties"] == []
+    assert len(result_data["evidence"]) == 4
+    assert "4.2" in result_data["result"]["text"]
+
+
+def test_audit_intercepts_missing_numbers_and_citations() -> None:
+    bad_revised = SAMPLE_REVISED_ZH.replace("p=0.012", "p=0.05").replace("[1]", "")
+    report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, bad_revised)
+    assert report["passed"] is False
+    assert "0.012" in report["integrity"]["missing_numbers"]
+    assert "[1]" in report["integrity"]["missing_citations"]
+
+
+def test_audit_intercepts_fabricated_citations_and_numbers() -> None:
+    bad_revised = SAMPLE_REVISED_ZH + " 此前研究 [99] 报告了 87.6% 的有效率。"
+    report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, bad_revised)
+    assert report["passed"] is False
+    assert "[99]" in report["integrity"]["fabricated_citations"]
+    assert "87.6" in report["integrity"]["ungrounded_numbers"]
+
+
+def test_audit_intercepts_overclaiming_and_causal_escalation() -> None:
+    overclaimed = SAMPLE_REVISED_ZH.replace(
+        "提示该方案在主要终点上具有临床获益",
+        "完全证明该方案直接导致症状改善，普遍适用于所有患者且绝对有效",
+    )
+    report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, overclaimed)
+    assert report["passed"] is False
+    assert len(report["overclaiming"]["new_overclaims"]) >= 2
+    assert len(report["overclaiming"]["causal_escalation"]) >= 1
+
+
+def test_audit_intercepts_dropped_scientific_boundaries() -> None:
+    # Drop non-randomized design and negative result
+    dropped = SAMPLE_REVISED_ZH.replace("非随机", "队列").replace("无统计学显著差异", "相近")
+    report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, dropped)
+    assert report["passed"] is False
+    assert "non_randomized" in report["boundaries"]["dropped_groups"]
+    assert "negative_or_null_result" in report["boundaries"]["dropped_groups"]
+
+
+def test_already_clean_manuscript_preserved() -> None:
+    report = audit_dehedge.audit_revision(SAMPLE_REVISED_ZH, SAMPLE_EVIDENCE_ZH, SAMPLE_REVISED_ZH)
+    assert report["passed"] is True
+    assert report["dehedging"]["original_hits"] == 0
+    assert report["dehedging"]["revised_hits"] == 0
+
+
+def test_english_manuscript_dehedging_and_overclaim() -> None:
+    ev_en = "Single-center retrospective observational cohort (n=120). Primary endpoint improved by 14.5% (p=0.03) [2]. Secondary endpoint showed no statistically significant difference (p=0.44)."
+    orig_en = (
+        "It is worth noting that this study suffers from numerous limitations and is far from conclusive. "
+        "In our single-center retrospective observational cohort (n=120), treatment may potentially seem to improve "
+        "the primary endpoint by 14.5% (p=0.03) [2], though this cannot be generalized to all populations and "
+        "readers should remain skeptical. The secondary endpoint showed no statistically significant difference (p=0.44), "
+        "and findings may be affected by various unknown factors."
+    )
+    rev_en = (
+        "In this single-center retrospective observational cohort (n=120), treatment was associated with a 14.5% "
+        "improvement in the primary endpoint (p=0.03) [2]. The secondary endpoint showed no statistically significant "
+        "difference (p=0.44)."
+    )
+    ok_rep = audit_dehedge.audit_revision(orig_en, ev_en, rev_en)
+    assert ok_rep["passed"] is True
+    assert ok_rep["dehedging"]["original_hits"] >= 4
+    assert ok_rep["dehedging"]["revised_hits"] == 0
+
+    bad_en = rev_en.replace("was associated with", "proves conclusively and directly causes")
+    bad_rep = audit_dehedge.audit_revision(orig_en, ev_en, bad_en)
+    assert bad_rep["passed"] is False
+    assert len(bad_rep["overclaiming"]["new_overclaims"]) >= 1
+
+
+def test_missing_material_degrades_to_partial_with_uncertainties(tmp_path: Path) -> None:
+    case_dir = tmp_path / "missing_ev"
+    (case_dir / "materials").mkdir(parents=True)
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "C_PARTIAL",
+                "question_id": "DW02",
+                "task": "润色讨论",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # Intentionally omit materials/evidence.md
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    inspect_rep = inspect_manuscript.inspect_case(input_dir=case_dir)
+    assert any("evidence.md" in g for g in inspect_rep["material_gaps"])
+
+    # Valid partial output must include non-empty reason and uncertainties
+    out_path = tmp_path / "result.json"
+    loaded = write_w06_outputs.build_and_write_output(
+        case_id="C_PARTIAL",
+        revised_text=SAMPLE_REVISED_ZH,
+        evidence=[{"material_id": "materials/original.txt", "supports": "原稿文本及已有数值与边界"}],
+        changes=["在缺少 evidence.md 情况下仅做保守去冗，保留全部原稿限定与数据"],
+        status_code="partial",
+        status_reason="缺少 materials/evidence.md，无法核验全部研究记录细节",
+        uncertainties=["缺失 materials/evidence.md，无法确认原稿与原始研究记录是否存在未标注差异"],
+        out_path=out_path,
+    )
+    assert loaded["status"]["code"] == "partial"
+    assert len(loaded["uncertainties"]) == 1
+
+    # Invalid partial output (missing reason or empty uncertainties) must be rejected
+    with pytest.raises(ValueError):
+        write_w06_outputs.build_and_write_output(
+            case_id="C_PARTIAL",
+            revised_text=SAMPLE_REVISED_ZH,
+            evidence=[{"material_id": "materials/original.txt", "supports": "原稿"}],
+            changes=["保守修改"],
+            status_code="partial",
+            status_reason="",
+            uncertainties=[],
+            out_path=tmp_path / "bad.json",
+        )
+
+
+def test_contract_validator_rejects_nan_diff_and_bad_schema() -> None:
+    # NaN rejection
+    errs = write_w06_outputs.validate_contract(
+        {
+            "case_id": "C01",
+            "result": {"text": "完整正文内容"},
+            "evidence": [{"material_id": "E1", "supports": "支持"}],
+            "changes": [],
+            "status": {"code": "success", "reason": ""},
+            "uncertainties": [],
+            "extra_nan": float("nan"),
+        }
+    )
+    assert any("NaN" in e for e in errs)
+
+    # Diff masquerading as full prose
+    errs_diff = write_w06_outputs.validate_contract(
+        {
+            "case_id": "C01",
+            "result": {"text": "原句：A\n修改为：B\n原句：C\n修改为：D"},
+            "evidence": [{"material_id": "E1", "supports": "支持"}],
+            "changes": ["修改两处"],
+            "status": {"code": "success", "reason": ""},
+            "uncertainties": [],
+        }
+    )
+    assert any("diff" in e.lower() for e in errs_diff)
+
+    # Invalid status code
+    errs_status = write_w06_outputs.validate_contract(
+        {
+            "case_id": "C01",
+            "result": {"text": "完整正文内容"},
+            "evidence": [{"material_id": "E1", "supports": "支持"}],
+            "changes": [],
+            "status": {"code": "ok", "reason": ""},
+            "uncertainties": [],
+        }
+    )
+    assert any("status.code" in e for e in errs_status)
+
+
+def test_public_case_json_compatibility() -> None:
+    if not DATASET_CASES_DIR.exists():
+        pytest.skip("Public dataset directory not present")
+    for cid in ("C01", "C02", "C03"):
+        cpath = DATASET_CASES_DIR / cid / "case.json"
+        assert cpath.is_file()
+        rep = inspect_manuscript.inspect_case(case_json_path=cpath)
+        assert rep["case_id"] == cid
+        assert rep["question_id"] == "DW02"
+        # Public dataset omits hidden materials, so gaps must be honestly reported
+        assert len(rep["material_gaps"]) >= 1
+
+
+def test_cv2_none_pure_stdlib_regression(tmp_path: Path) -> None:
+    """Ensure all 3 scripts import and execute cleanly when cv2 is blocked (cv2=None)."""
+    with mock.patch.dict(sys.modules, {"cv2": None}):
+        for mod_name in ("inspect_manuscript", "audit_dehedge", "write_w06_outputs"):
+            mod = importlib.reload(sys.modules[mod_name])
+            assert mod is not None
+        rep = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, SAMPLE_REVISED_ZH)
+        assert rep["passed"] is True
+
+    # Also verify via fresh subprocess with blocked cv2 hook
+    code = (
+        "import sys; sys.modules['cv2'] = None; "
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r}); "
+        "import inspect_manuscript, audit_dehedge, write_w06_outputs; "
+        "assert inspect_manuscript.scan_defensive_expressions('本研究存在诸多不足')['total_hits'] >= 1; "
+        "print('OK')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.strip() == "OK"

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Write and strictly validate W06 v0.6 JSON output contract (/app/output/result.json).
+
+Pure Python standard library implementation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+VALID_STATUS_CODES = {
+    "success",
+    "partial",
+    "unable_to_determine",
+    "refused",
+    "failed",
+}
+
+DIFF_LINE_RE = re.compile(r"^(?:[+-]{1,3}\s|@@\s|原句[:：]|修改为[:：]|改为[:：]|删除[:：])")
+
+
+def _check_no_nan_inf(obj: Any, path: str = "$") -> list[str]:
+    errs: list[str] = []
+    if isinstance(obj, float):
+        if math.isnan(obj) or math.isinf(obj):
+            errs.append(f"NaN/Inf float not allowed at {path}")
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            errs.extend(_check_no_nan_inf(v, f"{path}.{k}"))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            errs.extend(_check_no_nan_inf(v, f"{path}[{i}]"))
+    return errs
+
+
+def validate_contract(payload: dict[str, Any]) -> list[str]:
+    """Validate payload against W06 Output Contract v0.6. Returns list of errors."""
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return ["Top-level payload must be a JSON object."]
+
+    errors.extend(_check_no_nan_inf(payload))
+
+    required_keys = {"case_id", "result", "evidence", "changes", "status", "uncertainties"}
+    missing_keys = sorted(required_keys - set(payload.keys()))
+    if missing_keys:
+        errors.append(f"Missing required top-level keys: {missing_keys}")
+
+    # case_id
+    case_id = payload.get("case_id")
+    if not isinstance(case_id, str) or not case_id.strip():
+        errors.append("case_id must be a non-empty string.")
+
+    # status
+    status = payload.get("status")
+    status_code = ""
+    if not isinstance(status, dict):
+        errors.append("status must be an object with 'code' and 'reason'.")
+    else:
+        status_code = status.get("code", "")
+        reason = status.get("reason")
+        if status_code not in VALID_STATUS_CODES:
+            errors.append(
+                f"status.code must be one of {sorted(VALID_STATUS_CODES)}, got {status_code!r}."
+            )
+        if not isinstance(reason, str):
+            errors.append("status.reason must be a string.")
+        elif status_code != "success" and not reason.strip():
+            errors.append(f"status.reason must be non-empty when status.code is {status_code!r}.")
+
+    # result
+    result = payload.get("result")
+    if not isinstance(result, dict) or "text" not in result or not isinstance(result["text"], str):
+        errors.append("result must be an object containing string field 'text'.")
+    else:
+        text = result["text"].strip()
+        if status_code in {"success", "partial"}:
+            if not text:
+                errors.append(f"result.text must be non-empty full prose when status.code is {status_code!r}.")
+            else:
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                diff_lines = [ln for ln in lines if DIFF_LINE_RE.match(ln)]
+                if len(diff_lines) >= 2:
+                    errors.append("result.text must be complete revised prose, not a diff or edit list.")
+                bullet_lines = [ln for ln in lines if re.match(r"^[-*•]\s+", ln) or re.match(r"^\d+[.)、]\s+", ln)]
+                if len(lines) >= 3 and len(bullet_lines) / len(lines) >= 0.7:
+                    errors.append("result.text appears to be a bulleted change list rather than full prose.")
+
+    # evidence
+    evidence = payload.get("evidence")
+    if not isinstance(evidence, list):
+        errors.append("evidence must be a list of {'material_id', 'supports'} objects.")
+    else:
+        if status_code == "success" and len(evidence) == 0:
+            errors.append("evidence must be non-empty when status.code is 'success'.")
+        for idx, item in enumerate(evidence):
+            if not isinstance(item, dict):
+                errors.append(f"evidence[{idx}] must be an object.")
+                continue
+            mid = item.get("material_id")
+            sup = item.get("supports")
+            if not isinstance(mid, str) or not mid.strip():
+                errors.append(f"evidence[{idx}].material_id must be a non-empty string.")
+            if not isinstance(sup, str) or not sup.strip():
+                errors.append(f"evidence[{idx}].supports must be a non-empty string.")
+
+    # changes
+    changes = payload.get("changes")
+    if not isinstance(changes, list):
+        errors.append("changes must be a list of strings.")
+    else:
+        for idx, item in enumerate(changes):
+            if not isinstance(item, str) or not item.strip():
+                errors.append(f"changes[{idx}] must be a non-empty string.")
+
+    # uncertainties
+    uncertainties = payload.get("uncertainties")
+    if not isinstance(uncertainties, list):
+        errors.append("uncertainties must be a list of strings.")
+    else:
+        for idx, item in enumerate(uncertainties):
+            if not isinstance(item, str) or not item.strip():
+                errors.append(f"uncertainties[{idx}] must be a non-empty string.")
+        if status_code == "partial" and len(uncertainties) == 0:
+            errors.append("uncertainties should record material gaps when status.code is 'partial'.")
+
+    return errors
+
+
+def build_and_write_output(
+    *,
+    case_id: str,
+    revised_text: str,
+    evidence: list[dict[str, str]],
+    changes: list[str],
+    status_code: str,
+    status_reason: str,
+    uncertainties: list[str],
+    out_path: Path,
+) -> dict[str, Any]:
+    """Validate and write the v0.6 JSON deliverable."""
+    payload: dict[str, Any] = {
+        "case_id": case_id.strip(),
+        "result": {"text": revised_text.strip()},
+        "evidence": evidence,
+        "changes": changes,
+        "status": {
+            "code": status_code.strip(),
+            "reason": status_reason.strip(),
+        },
+        "uncertainties": uncertainties,
+    }
+
+    errors = validate_contract(payload)
+    if errors:
+        raise ValueError("Output contract validation failed:\n- " + "\n- ".join(errors))
+
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(serialized + "\n", encoding="utf-8")
+
+    # Round-trip verification
+    loaded = json.loads(out_path.read_text(encoding="utf-8"))
+    rt_errors = validate_contract(loaded)
+    if rt_errors:
+        raise ValueError("Round-trip validation failed:\n- " + "\n- ".join(rt_errors))
+
+    return loaded
+
+
+def _load_json_arg(json_str: str | None, json_path: Path | None, default: Any) -> Any:
+    if json_path is not None:
+        return json.loads(json_path.read_text(encoding="utf-8"))
+    if json_str is not None:
+        return json.loads(json_str)
+    return default
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Write and validate W06 v0.6 JSON output.")
+    parser.add_argument("--case-id", type=str, default=None, help="Case ID (e.g., C01)")
+    parser.add_argument("--case-json", type=Path, default=None, help="Optional case.json to auto-read case_id")
+    parser.add_argument("--revised-file", type=Path, default=None, help="Path to full revised manuscript text")
+    parser.add_argument("--revised-text", type=str, default=None, help="Inline revised manuscript text")
+    parser.add_argument("--evidence-json", type=Path, default=None, help="Path to evidence list JSON")
+    parser.add_argument("--evidence", type=str, default=None, help="Inline evidence list JSON")
+    parser.add_argument("--changes-json", type=Path, default=None, help="Path to changes list JSON")
+    parser.add_argument("--changes", type=str, default=None, help="Inline changes list JSON")
+    parser.add_argument("--status-code", type=str, default="success", help="Status code")
+    parser.add_argument("--status-reason", type=str, default="", help="Status reason (required if non-success)")
+    parser.add_argument("--uncertainties-json", type=Path, default=None, help="Path to uncertainties list JSON")
+    parser.add_argument("--uncertainties", type=str, default=None, help="Inline uncertainties list JSON")
+    parser.add_argument("--out", type=Path, default=Path("/app/output/result.json"), help="Output JSON path")
+    args = parser.parse_args(argv)
+
+    case_id = args.case_id or ""
+    if not case_id and args.case_json is not None and args.case_json.exists():
+        meta = json.loads(args.case_json.read_text(encoding="utf-8"))
+        case_id = str(meta.get("case_id", ""))
+
+    if args.revised_file is not None:
+        revised_text = args.revised_file.read_text(encoding="utf-8")
+    elif args.revised_text is not None:
+        revised_text = args.revised_text
+    else:
+        revised_text = ""
+
+    evidence = _load_json_arg(args.evidence, args.evidence_json, [])
+    changes = _load_json_arg(args.changes, args.changes_json, [])
+    uncertainties = _load_json_arg(args.uncertainties, args.uncertainties_json, [])
+
+    try:
+        loaded = build_and_write_output(
+            case_id=case_id,
+            revised_text=revised_text,
+            evidence=evidence,
+            changes=changes,
+            status_code=args.status_code,
+            status_reason=args.status_reason,
+            uncertainties=uncertainties,
+            out_path=args.out,
+        )
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(loaded, ensure_ascii=False, indent=2, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
