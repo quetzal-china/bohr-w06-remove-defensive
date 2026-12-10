@@ -278,26 +278,21 @@ def _find_overclaims(text: str) -> list[dict[str, Any]]:
     return found
 
 
-def _count_negative_result_clauses(text: str) -> int:
-    """Count distinct sentences/clauses expressing negative or nonsignificant findings."""
-    patterns = BOUNDARY_GROUPS["negative_or_null_result"]
-    count = 0
+def _significance_clauses(text: str) -> tuple[int, set[str], set[str]]:
+    """Collect exact p-values in clauses with recognizable statements of significance."""
+    p_value_re = re.compile(r"\bp\s*[=＝]\s*(0?\.\d+|[01])\b", re.IGNORECASE)
+    negative_count = 0
+    negative_values: set[str] = set()
+    affirmative_values: set[str] = set()
     for sent in split_sentences(text):
-        # Also split by semicolon/comma-level clauses for multi-endpoint sentences
-        clauses = [c.strip() for c in re.split(r"[;；，,]", sent) if c.strip()]
-        for cl in clauses:
-            if any(re.search(pat, cl, flags=re.IGNORECASE) for pat in patterns):
-                count += 1
-    return count
-
-
-def _find_positive_significance_claims(text: str) -> list[str]:
-    """Find non-negated affirmative significance phrases."""
-    claims: list[str] = []
-    for m in AFFIRMATIVE_SIGNIFICANCE_RE.finditer(text):
-        if not _is_negated_before(text, m.start()):
-            claims.append(m.group(0))
-    return claims
+        for clause in re.split(r"[;；，,]", sent):
+            values = {_normalize_num_str(m.group(1)) for m in p_value_re.finditer(clause)}
+            if "negative_or_null_result" in extract_boundary_anchors(clause):
+                negative_count += 1
+                negative_values.update(values)
+            elif any(not _is_negated_before(clause, m.start()) for m in AFFIRMATIVE_SIGNIFICANCE_RE.finditer(clause)):
+                affirmative_values.update(values)
+    return negative_count, negative_values, affirmative_values
 
 
 def _sentence_has_evidence_documented_detail(sent: str, evidence_text: str) -> bool:
@@ -561,26 +556,17 @@ def audit_revision(
     if causal_escalation:
         errors.append(f"Causal certainty escalation over correlational/observational evidence: {causal_escalation}")
 
-    # Per-clause negative-result count & affirmative significance flip check (hard FAIL on flip)
-    orig_neg_clauses = _count_negative_result_clauses(original_text)
-    rev_neg_clauses = _count_negative_result_clauses(revised_text)
-    orig_pos_sig = _find_positive_significance_claims(original_text)
-    rev_pos_sig = _find_positive_significance_claims(revised_text)
-
-    negative_flip_detected = False
-    if rev_neg_clauses < orig_neg_clauses:
-        if len(rev_pos_sig) > len(orig_pos_sig):
-            negative_flip_detected = True
-            errors.append(
-                f"Negative/nonsignificant finding flipped to affirmative significance: "
-                f"negative clauses {orig_neg_clauses} -> {rev_neg_clauses}, "
-                f"affirmative significance claims {len(orig_pos_sig)} -> {len(rev_pos_sig)} ({rev_pos_sig})."
-            )
-        else:
-            warnings.append(
-                f"Negative/nonsignificant clause count decreased ({orig_neg_clauses} -> {rev_neg_clauses}); "
-                f"verify no endpoint's null result was omitted."
-            )
+    orig_neg_clauses, orig_negative_values, orig_affirmative_values = _significance_clauses(original_text)
+    rev_neg_clauses, rev_negative_values, rev_affirmative_values = _significance_clauses(revised_text)
+    flipped_values = (orig_negative_values - rev_negative_values) & (rev_affirmative_values - orig_affirmative_values)
+    negative_flip_detected = bool(flipped_values)
+    if flipped_values:
+        errors.append(f"Previously nonsignificant p-values now described as significant: {sorted(flipped_values)}.")
+    elif rev_neg_clauses < orig_neg_clauses:
+        warnings.append(
+            f"Negative/nonsignificant clause count decreased ({orig_neg_clauses} -> {rev_neg_clauses}); "
+            f"verify each endpoint's null result."
+        )
 
     # 4. Necessary scientific boundary & negative result preservation (hard FAIL)
     orig_bounds = extract_boundary_anchors(original_text)

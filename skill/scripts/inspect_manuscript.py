@@ -161,6 +161,7 @@ BOUNDARY_GROUPS: dict[str, list[str]] = {
     "single_center": [
         r"单中心",
         r"single-?cent(?:er|re)",
+        r"\bat\s+(?:only\s+)?one\s+cent(?:er|re)\b",
     ],
     "small_sample": [
         r"样本量(?:较小|有限|偏小|不足)",
@@ -184,6 +185,7 @@ BOUNDARY_GROUPS: dict[str, list[str]] = {
         r"no\s+statistically\s+significant",
         r"not\s+statistically\s+significant",
         r"did\s+not\s+reach\s+(?:statistical\s+)?significance",
+        r"\bneither\b[^.;]*\b(?:showed|had|reached)\s+(?:a\s+)?statistically\s+significant",
         r"null\s+result",
         r"negative\s+result",
     ],

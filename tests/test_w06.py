@@ -548,6 +548,24 @@ def test_partial_negative_endpoint_flip_to_significant_hard_fail() -> None:
     assert rep_en["overclaiming"]["negative_flip_detected"] is True
 
 
+def test_null_result_consolidation_with_separate_significant_result_passes() -> None:
+    original = (
+        "Pain showed no statistically significant difference. "
+        "Fatigue showed no statistically significant difference. Sleep improved significantly."
+    )
+    evidence = original + " Function also improved significantly."
+    revised = (
+        "Neither pain nor fatigue showed a statistically significant difference. "
+        "Sleep improved significantly. Function improved significantly."
+    )
+
+    report = audit_dehedge.audit_revision(original, evidence, revised)
+
+    assert report["passed"] is True
+    assert report["overclaiming"]["negative_flip_detected"] is False
+    assert report["overclaiming"]["negative_clause_counts"] == {"original": 2, "revised": 1}
+
+
 def test_two_documented_scope_limitations_and_locked_quotation_do_not_hard_fail() -> None:
     """Astra probe 3: two documented limitations sharing scope category + locked quotation must NOT hard-FAIL."""
     ev = (
@@ -744,7 +762,13 @@ def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(
     # Fabricated filename with extension must hard-FAIL
     fake_file_ev = tmp_path / "fake_file_ev.json"
     fake_file_ev.write_text(
-        json.dumps([{"material_id": "fake_table.csv", "supports": "虚构表格"}], ensure_ascii=False),
+        json.dumps(
+            [
+                {"material_id": "fake_table.csv", "supports": "虚构表格"},
+                {"material_id": "missing/evidence.md", "supports": "同名文件不代表虚构路径存在"},
+            ],
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     out_bad1 = tmp_path / "result_bad1.json"
@@ -792,6 +816,12 @@ def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(
     )
     assert rc_bad2 == 2
     assert not out_bad2.exists()
+
+
+def test_material_path_cannot_fall_back_to_basename() -> None:
+    available = {"evidence.md", "materials/evidence.md"}
+    assert write_w06_outputs._classify_material_id("missing/evidence.md", available)[0] == "error"
+    assert write_w06_outputs._classify_material_id("/input/materials/evidence.md", available)[0] == "ok"
 
 
 

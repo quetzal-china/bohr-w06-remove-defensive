@@ -139,7 +139,7 @@ def _classify_material_id(
     """
     raw = mid.strip()
     base, base_rel = _normalize_material_id(raw)
-    candidates = {raw, base, base_rel, Path(base_rel).name if base_rel else ""}
+    candidates = {raw, base, base_rel}
     if any(c and c in allowed_material_ids for c in candidates):
         return "ok", ""
 

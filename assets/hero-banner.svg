@@ -36,8 +36,8 @@
   <rect x="239" y="254" width="141" height="34" rx="17" fill="#1B2A41" stroke="#41536C"/>
   <text x="254" y="276" class="pill">4 / 5 quota used</text>
   <rect x="394" y="254" width="191" height="34" rx="17" fill="#1B2A41" stroke="#41536C"/>
-  <text x="409" y="276" class="pill">22 / 22 pytest passed</text>
-  <text x="56" y="315" class="foot">Python stdlib · zero external deps · 7 UTF-8 files / 90.1 KB</text>
+  <text x="409" y="276" class="pill">24 / 24 pytest passed</text>
+  <text x="56" y="315" class="foot">Python stdlib · zero external deps · 7 UTF-8 files / 84.9 KB</text>
 
   <rect x="760" y="53" width="392" height="234" rx="14" fill="#111C2E" stroke="#41536C"/>
   <text x="788" y="87" class="label">MANUSCRIPT REDLINE</text>
