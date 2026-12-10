@@ -664,3 +664,134 @@ def test_write_w06_outputs_validates_cited_material_ids(tmp_path: Path) -> None:
     assert out_path.is_file()
 
 
+def test_strawman_rhetorical_number_removal_warns_while_evidence_number_hard_fails() -> None:
+    """v4 regression: deleting strawman '100%' not in evidence.md is advisory WARN; deleting evidence number '12' is hard FAIL."""
+    ev = "随访 12 周后干预组评分下降 4.0 分（p=0.02）。"
+    orig = (
+        "在 12 周随访时，干预组评分下降 4.0 分（p=0.02）。"
+        "当然，我们并不认为该结论在 100% 的情况下绝对适用。"
+    )
+    rev_cleaned = "在 12 周随访时，干预组评分下降 4.0 分（p=0.02）。"
+    rev_dropped_ev = "随访结束时，干预组评分下降 4.0 分（p=0.02）。"
+
+    rep_clean = audit_dehedge.audit_revision(orig, ev, rev_cleaned)
+    assert rep_clean["passed"] is True
+    assert "100" in rep_clean["integrity"]["missing_original_only_numbers"]
+    assert rep_clean["integrity"]["missing_evidence_numbers"] == {}
+    assert any("100" in w for w in rep_clean["warnings"])
+
+    rep_drop = audit_dehedge.audit_revision(orig, ev, rev_dropped_ev)
+    assert rep_drop["passed"] is False
+    assert "12" in rep_drop["integrity"]["missing_evidence_numbers"]
+
+
+def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(tmp_path: Path) -> None:
+    """v4 regression: accept /input/... & anchors & custom labels; hard-block fake_table.csv and M99."""
+    case_dir = tmp_path / "case_v4"
+    (case_dir / "materials").mkdir(parents=True)
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "C02",
+                "question_id": "DW02",
+                "task": "润色讨论",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (case_dir / "materials" / "evidence.md").write_text(SAMPLE_EVIDENCE_ZH, encoding="utf-8")
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    rev_file = tmp_path / "revised.txt"
+    rev_file.write_text(SAMPLE_REVISED_ZH, encoding="utf-8")
+
+    # Legitimate path variants + anchor + parenthetical note + custom Chinese label must succeed
+    ok_ev = tmp_path / "ok_ev.json"
+    ok_ev.write_text(
+        json.dumps(
+            [
+                {"material_id": "/input/materials/evidence.md", "supports": "研究设计与主要终点"},
+                {"material_id": "evidence.md#局限性", "supports": "单中心非随机与随访周期限制"},
+                {"material_id": "materials/evidence.md (表1)", "supports": "次要终点无统计学显著差异"},
+                {"material_id": "研究记录-1", "supports": "补充记录标签"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out_ok = tmp_path / "result_ok.json"
+    rc_ok = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(rev_file),
+            "--evidence-json",
+            str(ok_ev),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_ok),
+        ]
+    )
+    assert rc_ok == 0
+    assert out_ok.is_file()
+
+    # Fabricated filename with extension must hard-FAIL
+    fake_file_ev = tmp_path / "fake_file_ev.json"
+    fake_file_ev.write_text(
+        json.dumps([{"material_id": "fake_table.csv", "supports": "虚构表格"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out_bad1 = tmp_path / "result_bad1.json"
+    rc_bad1 = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(rev_file),
+            "--evidence-json",
+            str(fake_file_ev),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_bad1),
+        ]
+    )
+    assert rc_bad1 == 2
+    assert not out_bad1.exists()
+
+    # Fabricated structured ID M99 must hard-FAIL when structured IDs exist in evidence.md
+    fake_id_ev = tmp_path / "fake_id_ev.json"
+    fake_id_ev.write_text(
+        json.dumps([{"material_id": "M99", "supports": "虚构编号"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out_bad2 = tmp_path / "result_bad2.json"
+    rc_bad2 = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(rev_file),
+            "--evidence-json",
+            str(fake_id_ev),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_bad2),
+        ]
+    )
+    assert rc_bad2 == 2
+    assert not out_bad2.exists()
+
+
+

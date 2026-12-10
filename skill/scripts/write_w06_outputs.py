@@ -106,9 +106,71 @@ def collect_allowed_material_ids(
     return allowed
 
 
+EXPLICIT_FILE_EXT_RE = re.compile(
+    r"\.(?:md|txt|json|csv|tsv|pdf|docx?|xlsx?|pptx?|ya?ml|xml|html?)$",
+    flags=re.IGNORECASE,
+)
+
+STRUCTURED_ID_RE = re.compile(
+    r"^(?:[A-Za-z]{1,4}[-_]?\d{1,4}(?:[_-][A-Za-z0-9]+)?|(?:材料|证据)\d+)$"
+)
+
+
+def _normalize_material_id(mid: str) -> tuple[str, str]:
+    """Return (base_without_anchor_or_note, relative_path_without_input_prefix)."""
+    base = mid.strip()
+    # Strip trailing parenthetical notes like " (表1)" or "（表1）"
+    base = re.sub(r"\s*[\(（][^\)）]*[\)）]\s*$", "", base).strip()
+    # Strip fragment anchor like "#局限性"
+    base = base.split("#", 1)[0].strip()
+    # Normalize slashes and strip leading /input/, input/, or ./
+    base_slash = base.replace("\\", "/")
+    base_rel = re.sub(r"^(?:/input/|\./|input/)", "", base_slash).strip()
+    return base, base_rel
+
+
+def _classify_material_id(
+    mid: str,
+    allowed_material_ids: set[str],
+) -> tuple[str, str]:
+    """Classify a cited material_id against allowed_material_ids.
+
+    Returns (level, message) where level is 'ok', 'warn', or 'error'.
+    """
+    raw = mid.strip()
+    base, base_rel = _normalize_material_id(raw)
+    candidates = {raw, base, base_rel, Path(base_rel).name if base_rel else ""}
+    if any(c and c in allowed_material_ids for c in candidates):
+        return "ok", ""
+
+    # Hard-FAIL: explicit filename with extension not in available materials
+    if EXPLICIT_FILE_EXT_RE.search(base_rel):
+        return (
+            "error",
+            f"material_id '{raw}' references nonexistent file '{base_rel}' "
+            f"(available: {sorted(allowed_material_ids)}).",
+        )
+
+    # Hard-FAIL: explicit numbered structured ID (e.g. M99, E999_FAKE) when structured IDs exist
+    has_structured_in_allowed = any(STRUCTURED_ID_RE.match(a) for a in allowed_material_ids)
+    if STRUCTURED_ID_RE.match(base) and has_structured_in_allowed:
+        return (
+            "error",
+            f"material_id '{raw}' is not among structured IDs in case materials "
+            f"(available: {sorted(a for a in allowed_material_ids if STRUCTURED_ID_RE.match(a))}).",
+        )
+
+    # Non-blocking warning for custom human-readable labels (e.g. "研究记录-1", "表1")
+    return (
+        "warn",
+        f"material_id '{raw}' is a custom label not directly matching file paths; allowed with advisory warning.",
+    )
+
+
 def validate_contract(
     payload: dict[str, Any],
     allowed_material_ids: set[str] | None = None,
+    warnings_out: list[str] | None = None,
 ) -> list[str]:
     """Validate payload against W06 Output Contract v0.6. Returns list of errors."""
     errors: list[str] = []
@@ -177,11 +239,12 @@ def validate_contract(
             sup = item.get("supports")
             if not isinstance(mid, str) or not mid.strip():
                 errors.append(f"evidence[{idx}].material_id must be a non-empty string.")
-            elif allowed_material_ids and mid.strip() not in allowed_material_ids:
-                errors.append(
-                    f"evidence[{idx}].material_id '{mid.strip()}' not found in available case materials "
-                    f"({sorted(allowed_material_ids)})."
-                )
+            elif allowed_material_ids:
+                level, msg = _classify_material_id(mid, allowed_material_ids)
+                if level == "error":
+                    errors.append(f"evidence[{idx}].{msg}")
+                elif level == "warn" and warnings_out is not None:
+                    warnings_out.append(f"evidence[{idx}].{msg}")
             if not isinstance(sup, str) or not sup.strip():
                 errors.append(f"evidence[{idx}].supports must be a non-empty string.")
 
@@ -233,9 +296,16 @@ def build_and_write_output(
         "uncertainties": uncertainties,
     }
 
-    errors = validate_contract(payload, allowed_material_ids=allowed_material_ids)
+    advisory_warnings: list[str] = []
+    errors = validate_contract(
+        payload,
+        allowed_material_ids=allowed_material_ids,
+        warnings_out=advisory_warnings,
+    )
     if errors:
         raise ValueError("Output contract validation failed:\n- " + "\n- ".join(errors))
+    for w in advisory_warnings:
+        print(f"WARNING: {w}", file=sys.stderr)
 
     serialized = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -445,19 +445,33 @@ def audit_revision(
     rev_nums = extract_numeric_cores(revised_text)
     ev_nums = extract_numeric_cores(evidence_text)
 
-    # Hard FAIL only for distinct original numbers completely absent from revised text;
-    # repeated-number frequency decrease (still present >= 1) is advisory WARN.
-    missing_numbers: dict[str, int] = {}
+    # Hard FAIL for evidence-backed numbers completely absent from revised text;
+    # numbers present ONLY in original.txt (not in evidence.md, e.g. strawman rhetorical
+    # "100%" inside a deleted disclaimer) trigger advisory WARN when evidence.md is present.
+    # Repeated-number frequency decrease (still present >= 1) is advisory WARN.
+    has_evidence = bool(evidence_text.strip())
+    missing_evidence_numbers: dict[str, int] = {}
+    missing_original_only_numbers: dict[str, int] = {}
     reduced_frequency_numbers: dict[str, dict[str, int]] = {}
     for num, count in orig_nums.items():
         rev_count = rev_nums.get(num, 0)
         if rev_count == 0:
-            missing_numbers[num] = count
+            if not has_evidence or num in ev_nums:
+                missing_evidence_numbers[num] = count
+            else:
+                missing_original_only_numbers[num] = count
         elif rev_count < count:
             reduced_frequency_numbers[num] = {"original": count, "revised": rev_count}
 
-    if missing_numbers:
-        errors.append(f"Missing original numbers (completely absent in revision): {missing_numbers}")
+    missing_numbers = dict(missing_evidence_numbers)
+    if missing_evidence_numbers:
+        errors.append(
+            f"Missing evidence-backed original numbers (completely absent in revision): {missing_evidence_numbers}"
+        )
+    if missing_original_only_numbers:
+        warnings.append(
+            f"Original-only numbers absent in revision (not in evidence.md; confirm rhetorical/strawman fluff rather than study datum): {missing_original_only_numbers}"
+        )
     if reduced_frequency_numbers:
         warnings.append(
             f"Repeated-number frequency decreased (still present, verify intentional consolidation): {reduced_frequency_numbers}"
@@ -604,6 +618,8 @@ def audit_revision(
         },
         "integrity": {
             "missing_numbers": missing_numbers,
+            "missing_evidence_numbers": missing_evidence_numbers,
+            "missing_original_only_numbers": missing_original_only_numbers,
             "reduced_frequency_numbers": reduced_frequency_numbers,
             "unit_errors": unit_errors,
             "inequality_errors": ineq_errors,

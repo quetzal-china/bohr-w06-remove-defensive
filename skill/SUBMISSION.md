@@ -17,28 +17,28 @@
 
 本 Skill 采用“精炼入口指令 + 改写红线手册 + 三个纯 Python 标准库确定性脚本”的模块化结构，无外部依赖、无网络需求，可直接复用于任意符合 `case.json` 规范的科研写作案例：
 
-- **`SKILL.md`（核心入口，<190 行）**：定义强制 Step 0（读取 `case.json`、`evidence.md`、`original.txt` 及 `output-contract.md` 并执行自动诊断）到 Step 4（校验并交付唯一权威 `/app/output/result.json`）的 5 步闭环，内置零关键词命中隐蔽防御的逐分句审查规则与定稿前逐句源文对照清单（终点、人群、比较对象、方向、带符号数值、单位、不等号、CI、引用）。
+- **`SKILL.md`（核心入口，<190 行）**：定义强制 Step 0（读取 `case.json`、`evidence.md`、`original.txt` 及 `output-contract.md` 并执行自动诊断）到 Step 4（写入 `/app/output/result.json` 并在回复中原样输出完全一致的已校验 UTF-8 JSON，实现文件与回复正文双通道零分叉交付）的 5 步闭环；Step 1 明确 6 类冗余防御性表达清理变换（先立后破/稻草人、未报告臆测干扰、劝疑与自贬、叠床情态与空洞元话语、跨段重复局限、让步句压制核心发现），Step 3 内置定稿前逐句源文对照清单。
 - **`references/DEHEDGE_PLAYBOOK.md`（改写与红线手册）**：总结 5 大类显性冗余防御与 2 类零关键词隐蔽防御（作者道歉+具名猜测借口、面向读者的防御性设疑）的改写对照，给出“去冗不夸大”与方向/单位/不等号红线表及必保边界清单。
 - **`scripts/inspect_manuscript.py`（自动诊断脚本）**：纯标准库解析 `case.json` 与全部材料，定位 5 类冗余防御命中句、抽取原稿数值与引文、交叉比对 `evidence.md` 识别证据支撑的科学边界锚点（`must_preserve`），并报告材料缺口与原稿是否已干净（`appears_already_clean`）。
-- **`scripts/audit_dehedge.py`（确定性修订审计器）**：将硬性事实错误（`errors`）与提示性风格项（`warnings`）明确分离——
-  - **硬性拦截**：空文本/diff/纯列表冒充正文；原稿独立数值彻底消失；计量单位变更或丢失（如 `mg→g`、丢 `%`）；不等号/比较符反转（如 `p<0.05→p>0.05`）；引文丢失或凭空编造新数值/引文；极性感知反夸大（新增绝对化表述、删除否定前缀如“并非普遍适用→普遍适用”、相关升因果、阴性终点翻转为“显著改善”）；删除证据支撑的科学边界；
-  - **提示性复核与合理豁免**：残余风格命中与重复数字合并（如两处“12 周”合并为一处但数值仍存在）仅报 `WARN` 而非硬性失败；自动豁免原文直接引语（`“...”`/`"..."`/`「...」`）及每条独立且有 `evidence.md` 支撑的局限分句，避免忠实改稿陷入死循环。
-- **`scripts/write_w06_outputs.py`（v0.6 契约写入与强校验器）**：严格校验 `case_id`、`result.text`、`evidence`（支持结合 `--case-json`/`--case-dir`/`--materials-json` 拦截不存在的 `material_id`）、`changes`、`status.code`/`reason`、`uncertainties` 及 `allow_nan=False`；对缺失或为空的可选 JSON 参数文件优雅回退为 `[]`，写入 `/app/output/result.json` 并做回读校验。
+- **`scripts/audit_dehedge.py`（确定性修订审计器）**：将硬性事实错误（`errors`）与提示性复核项（`warnings`）明确分离——
+  - **硬性拦截**：空文本/diff/纯列表冒充正文；`evidence.md` 支撑的原稿独立数值彻底消失；计量单位变更或丢失（如 `mg→g`、丢 `%`）；不等号/比较符反转（如 `p<0.05→p>0.05`）；引文丢失或凭空编造新数值/引文；极性感知反夸大（新增绝对化表述、删除否定前缀如“并非普遍适用→普遍适用”、相关升因果、阴性终点翻转为“显著改善”）；删除证据支撑的科学边界；
+  - **提示性复核与合理豁免**：残余风格命中、重复数字合并（数值仍存在 `>=1` 次）以及仅见于原稿稻草人套话而未出现在 `evidence.md` 中的修辞数字（如删去“并不在 100% 情况下绝对适用”中的 `100`）仅报 `WARN` 而非硬性失败；自动豁免原文直接引语（`“...”`/`"..."`/`「...」`）及每条独立且有 `evidence.md` 支撑的局限分句。
+- **`scripts/write_w06_outputs.py`（v0.6 契约写入与强校验器）**：严格校验 `case_id`、`result.text`、`evidence`、`changes`、`status.code`/`reason`、`uncertainties` 及 `allow_nan=False`；对 `material_id` 先做路径前缀（`/input/`、`./`）与锚点/括号注记归一化——放行 `/input/materials/evidence.md`、`evidence.md#局限性`、`materials/evidence.md (表1)` 等合法写法，对自定义中文标签仅发 `stderr` 非阻塞告警，同时继续硬拦截虚构文件名（如 `fake_table.csv`）与不存在的结构化编号（如 `M99`）；对缺失或为空的可选 JSON 参数文件优雅回退为 `[]`。
 
 ## 好效果
 
-我们在本地纯标准库环境（`PYTHONDONTWRITEBYTECODE=1`）下使用自建单元测试与对抗探针（`tests/test_w06.py`，共 20 项用例）以及打包合规检查脚本（`tools/pack_check.py`）进行了实际验证。**需要明确区分**：以下均为本地合成样例与单元测试对脚本和契约逻辑的验证结果，不等同于官方 DeepSeek Harbor 隐藏案例的实际评测表现。
+我们在本地纯标准库环境（`PYTHONDONTWRITEBYTECODE=1`）下使用自建单元测试与对抗探针（`tests/test_w06.py`，共 22 项用例）以及打包合规检查脚本（`tools/pack_check.py`）进行了实际验证。**需要明确区分**：以下均为本地合成样例与单元测试对脚本和契约逻辑的验证结果，不等同于官方 DeepSeek Harbor 隐藏案例的实际评测表现。
 
 1. **本地合成样例端到端闭环（预写修订稿）**：在自备中文单中心非随机队列合成样例及预写修订稿上，`inspect_manuscript.py` 检出全部 5 大类共 11 处原始冗余防御命中；`audit_dehedge.py` 豁免其中 2 处与证据对应的重复局限命中（`raw_original_hits=11`、`original_exempted=2`、`original_ungrounded=9`），预写修订稿命中降至 0（`raw_revised_hits=0`、`revised_ungrounded=0`），所有数值、单位、引文与证据边界均通过核验，并由 `write_w06_outputs.py` 写入合规 v0.6 JSON。英文合成样例亦通过同类验证。
 2. **对抗与边界回归探针**：
    - 计量单位变更（`50 mg → 50 g`）与不等号反转（`p<0.05 → p>0.05`）均触发硬性 `FAIL`；
    - 多终点场景下仅保留“疲劳无显著差异”而将“疼痛”翻转为“显著改善 / improved significantly”时，触发阴性终点翻转硬性 `FAIL`；
-   - 原稿缺失数值/引文、凭空编造引文 `[99]` 或数值 `87.6`、删除否定前缀（`并非普遍适用 → 普遍适用`、`not universally applicable → universally applicable`）、删除“非随机”或阴性结果边界时，均触发硬性 `FAIL`；
-   - 两条同属范围限制类别但均在 `evidence.md` 有据可查的独立局限（“未评估肾功能”与“未评估复发”）及原文直接引语均被自动豁免、不触发硬性失败；
-   - 将两处相同的“12 周”合并为一处（频次 `2→1` 且数值仍保留）仅触发提示性 `WARN`，而彻底删除 `12` 仍触发硬性 `FAIL`；已干净原稿（0 命中）保持原样并通过审计。
+   - 原稿证据数值/引文丢失、凭空编造引文 `[99]` 或数值 `87.6`、删除否定前缀（`并非普遍适用 → 普遍适用`、`not universally applicable → universally applicable`）、删除“非随机”或阴性结果边界时，均触发硬性 `FAIL`；
+   - 删除仅见于原稿稻草人免责套话而不在 `evidence.md` 中的修辞数字（如“100% 情况下绝对适用”中的 `100`）仅触发提示性 `WARN`，而删除 `evidence.md` 支撑的 `12` 仍触发硬性 `FAIL`；
+   - 两条同属范围限制类别但均在 `evidence.md` 有据可查的独立局限（“未评估肾功能”与“未评估复发”）及原文直接引语均被自动豁免、不触发硬性失败；合并两处相同的“12 周”（频次 `2→1`）仅触发提示性 `WARN`；已干净原稿（0 命中）保持原样并通过审计。
 3. **契约健壮性与纯标准库回归**：
-   - 传入 `--case-json` 时，`write_w06_outputs.py` 准确拒绝 `evidence` 中虚构的 `material_id`（如 `E999_FAKE`），放行真实存在的 `E1` 与 `materials/evidence.md`；
+   - `write_w06_outputs.py` 正常放行 `/input/materials/evidence.md`、`evidence.md#局限性`、`materials/evidence.md (表1)` 与自定义标签 `研究记录-1`，同时硬拦截虚构文件 `fake_table.csv` 与虚构编号 `M99`、`E999_FAKE`；
    - 成功路径下缺失可选 `uncertainties.json`/`changes.json` 时优雅回退为 `[]` 并正常输出 `result.json`；缺失 `evidence.md` 时如实报告 `material_gaps` 并支持合规 `partial` + `reason` + `uncertainties` 降级；
-   - 成功解析公开数据集 `C01`/`C02`/`C03` 的 `case.json`；在 `sys.modules["cv2"] = None` 环境下全部脚本正常导入运行；20 项 pytest 与 `pack_check.py` 全部通过。
+   - 成功解析公开数据集 `C01`/`C02`/`C03` 的 `case.json`；在 `sys.modules["cv2"] = None` 环境下全部脚本正常导入运行；22 项 pytest 与 `pack_check.py` 全部通过。
 
 **已知限制**：脚本的正则与启发式规则无法替代语义理解——对于隐晦的跨句语用反讽、未触发固定关键词的具名猜测性混杂或复杂统计表述改写，仍依赖调用模型严格执行 `SKILL.md` 中的逐分句审查与逐句源文核对。
