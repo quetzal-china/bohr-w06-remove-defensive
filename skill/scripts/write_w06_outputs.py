@@ -39,7 +39,77 @@ def _check_no_nan_inf(obj: Any, path: str = "$") -> list[str]:
     return errs
 
 
-def validate_contract(payload: dict[str, Any]) -> list[str]:
+def collect_allowed_material_ids(
+    *,
+    case_dir: Path | None = None,
+    case_json_path: Path | None = None,
+    materials_json_path: Path | None = None,
+) -> set[str]:
+    """Collect valid material IDs/paths from case directory, evidence.md, and/or materials JSON."""
+    allowed: set[str] = set()
+
+    if materials_json_path is not None and materials_json_path.exists():
+        raw = materials_json_path.read_text(encoding="utf-8").strip()
+        if raw:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, str) and item.strip():
+                        allowed.add(item.strip())
+                        allowed.add(Path(item.strip()).name)
+            elif isinstance(data, dict):
+                for key in ("material_ids", "available_materials", "declared_materials", "materials"):
+                    vals = data.get(key)
+                    if isinstance(vals, list):
+                        for item in vals:
+                            if isinstance(item, str) and item.strip():
+                                allowed.add(item.strip())
+                                allowed.add(Path(item.strip()).name)
+
+    base_dir = case_dir or (case_json_path.parent if case_json_path is not None else None)
+    cjson = case_json_path or (base_dir / "case.json" if base_dir is not None else None)
+    if cjson is not None and cjson.exists():
+        try:
+            meta = json.loads(cjson.read_text(encoding="utf-8"))
+            mats = meta.get("materials", []) if isinstance(meta, dict) else []
+            for rel in mats:
+                if isinstance(rel, str) and rel.strip():
+                    rel_clean = rel.strip()
+                    p = (base_dir / rel_clean) if base_dir is not None else Path(rel_clean)
+                    if p.exists():
+                        allowed.add(rel_clean)
+                        allowed.add(p.name)
+                        allowed.add(p.stem)
+        except Exception:
+            pass
+
+    if base_dir is not None and base_dir.exists():
+        mat_dir = base_dir / "materials"
+        if mat_dir.is_dir():
+            for fp in mat_dir.iterdir():
+                if fp.is_file():
+                    rel = f"materials/{fp.name}"
+                    allowed.add(rel)
+                    allowed.add(fp.name)
+                    allowed.add(fp.stem)
+                    if fp.suffix.lower() in {".md", ".txt"}:
+                        try:
+                            txt = fp.read_text(encoding="utf-8")
+                            for m in re.finditer(
+                                r"(?:^|\n)\s*(?:[-*#]+\s*)?(?:\[?([A-Za-z]{1,4}[-_]?\d{1,3}|材料\d+|证据\d+)\]?)\s*[:：]",
+                                txt,
+                            ):
+                                allowed.add(m.group(1).strip())
+                        except Exception:
+                            pass
+
+    return allowed
+
+
+def validate_contract(
+    payload: dict[str, Any],
+    allowed_material_ids: set[str] | None = None,
+) -> list[str]:
     """Validate payload against W06 Output Contract v0.6. Returns list of errors."""
     errors: list[str] = []
     if not isinstance(payload, dict):
@@ -107,6 +177,11 @@ def validate_contract(payload: dict[str, Any]) -> list[str]:
             sup = item.get("supports")
             if not isinstance(mid, str) or not mid.strip():
                 errors.append(f"evidence[{idx}].material_id must be a non-empty string.")
+            elif allowed_material_ids and mid.strip() not in allowed_material_ids:
+                errors.append(
+                    f"evidence[{idx}].material_id '{mid.strip()}' not found in available case materials "
+                    f"({sorted(allowed_material_ids)})."
+                )
             if not isinstance(sup, str) or not sup.strip():
                 errors.append(f"evidence[{idx}].supports must be a non-empty string.")
 
@@ -143,6 +218,7 @@ def build_and_write_output(
     status_reason: str,
     uncertainties: list[str],
     out_path: Path,
+    allowed_material_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Validate and write the v0.6 JSON deliverable."""
     payload: dict[str, Any] = {
@@ -157,7 +233,7 @@ def build_and_write_output(
         "uncertainties": uncertainties,
     }
 
-    errors = validate_contract(payload)
+    errors = validate_contract(payload, allowed_material_ids=allowed_material_ids)
     if errors:
         raise ValueError("Output contract validation failed:\n- " + "\n- ".join(errors))
 
@@ -167,7 +243,7 @@ def build_and_write_output(
 
     # Round-trip verification
     loaded = json.loads(out_path.read_text(encoding="utf-8"))
-    rt_errors = validate_contract(loaded)
+    rt_errors = validate_contract(loaded, allowed_material_ids=allowed_material_ids)
     if rt_errors:
         raise ValueError("Round-trip validation failed:\n- " + "\n- ".join(rt_errors))
 
@@ -190,7 +266,9 @@ def _load_json_arg(json_str: str | None, json_path: Path | None, default: Any) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write and validate W06 v0.6 JSON output.")
     parser.add_argument("--case-id", type=str, default=None, help="Case ID (e.g., C01)")
-    parser.add_argument("--case-json", type=Path, default=None, help="Optional case.json to auto-read case_id")
+    parser.add_argument("--case-json", type=Path, default=None, help="Optional case.json to auto-read case_id and materials")
+    parser.add_argument("--case-dir", type=Path, default=None, help="Optional case input directory to validate cited material_ids")
+    parser.add_argument("--materials-json", type=Path, default=None, help="Optional JSON file (e.g. inspect_report.json or list) of valid material_ids")
     parser.add_argument("--revised-file", type=Path, default=None, help="Path to full revised manuscript text")
     parser.add_argument("--revised-text", type=str, default=None, help="Inline revised manuscript text")
     parser.add_argument("--evidence-json", type=Path, default=None, help="Path to evidence list JSON")
@@ -220,6 +298,12 @@ def main(argv: list[str] | None = None) -> int:
     changes = _load_json_arg(args.changes, args.changes_json, [])
     uncertainties = _load_json_arg(args.uncertainties, args.uncertainties_json, [])
 
+    allowed_ids = collect_allowed_material_ids(
+        case_dir=args.case_dir,
+        case_json_path=args.case_json,
+        materials_json_path=args.materials_json,
+    )
+
     try:
         loaded = build_and_write_output(
             case_id=case_id,
@@ -230,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             status_reason=args.status_reason,
             uncertainties=uncertainties,
             out_path=args.out,
+            allowed_material_ids=allowed_ids or None,
         )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

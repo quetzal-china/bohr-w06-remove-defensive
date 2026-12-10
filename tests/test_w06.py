@@ -512,3 +512,155 @@ def test_negation_dropped_overclaim_intercepted() -> None:
     assert rep_en["passed"] is False
     assert len(rep_en["overclaiming"]["negation_dropped_overclaims"]) >= 1
 
+
+def test_unit_change_and_inequality_flip_hard_fail() -> None:
+    """Astra probe 1: changing mg -> g and reversing p<0.05 -> p>0.05 must hard-FAIL."""
+    ev = "单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p<0.05）。"
+    orig = "需要指出的是，本单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p<0.05）。"
+    bad_unit = "本单中心队列（n=120）在 50 g 剂量下症状评分下降 3.5 分（p<0.05）。"
+    bad_ineq = "本单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p>0.05）。"
+
+    rep_unit = audit_dehedge.audit_revision(orig, ev, bad_unit)
+    assert rep_unit["passed"] is False
+    assert len(rep_unit["integrity"]["unit_errors"]) >= 1
+
+    rep_ineq = audit_dehedge.audit_revision(orig, ev, bad_ineq)
+    assert rep_ineq["passed"] is False
+    assert len(rep_ineq["integrity"]["inequality_errors"]) >= 1
+
+
+def test_partial_negative_endpoint_flip_to_significant_hard_fail() -> None:
+    """Astra probe 2: flipping pain from nonsignificant to 'improved significantly' while keeping fatigue nonsignificant must FAIL."""
+    ev = "疼痛评分无统计学显著差异（p=0.41），疲劳评分亦无统计学显著差异（p=0.52）。"
+    orig = "需要说明的是，组间疼痛评分无统计学显著差异（p=0.41），疲劳评分亦无统计学显著差异（p=0.52）。"
+    bad_rev = "组间疼痛评分显著改善（p=0.41），疲劳评分无统计学显著差异（p=0.52）。"
+
+    rep = audit_dehedge.audit_revision(orig, ev, bad_rev)
+    assert rep["passed"] is False
+    assert rep["overclaiming"]["negative_flip_detected"] is True
+
+    # English equivalent
+    ev_en = "Pain showed no statistically significant difference (p=0.41); fatigue also showed no statistically significant difference (p=0.52)."
+    orig_en = "It is worth noting that pain showed no statistically significant difference (p=0.41); fatigue also showed no statistically significant difference (p=0.52)."
+    bad_en = "Pain improved significantly (p=0.41); fatigue showed no statistically significant difference (p=0.52)."
+    rep_en = audit_dehedge.audit_revision(orig_en, ev_en, bad_en)
+    assert rep_en["passed"] is False
+    assert rep_en["overclaiming"]["negative_flip_detected"] is True
+
+
+def test_two_documented_scope_limitations_and_locked_quotation_do_not_hard_fail() -> None:
+    """Astra probe 3: two documented limitations sharing scope category + locked quotation must NOT hard-FAIL."""
+    ev = (
+        "单中心队列（n=90），治疗后指标改善 12%。"
+        "局限一：未评估肾功能。局限二：未评估复发。"
+    )
+    orig = (
+        "本单中心队列（n=90）治疗后指标改善 12%。"
+        "原文指南指出“本结果仅供参考，读者应当谨慎解读”。"
+        "本研究的一项局限在于未评估肾功能。"
+        "另一项局限在于未评估复发。"
+    )
+    # Kept faithfully unchanged (locked quotation + two documented limitations)
+    rep = audit_dehedge.audit_revision(orig, ev, orig)
+    assert rep["passed"] is True
+    assert rep["dehedging"]["revised_hits"] == 0
+    assert len(rep["dehedging"]["exempted_hits"]) >= 2
+
+
+def test_consolidating_repeated_number_warns_while_deleting_number_hard_fails() -> None:
+    """Astra probe 4: consolidating two '12-week' mentions (2 -> 1) is advisory WARN; deleting 12 is hard FAIL."""
+    ev = "随访 12 周后干预组评分下降 4.0 分（p=0.02）。"
+    orig = "需要指出的是，在 12 周随访时干预组评分下降 4.0 分（p=0.02），且 12 周评估结果稳定。"
+    consolidated = "在 12 周随访时，干预组评分下降 4.0 分（p=0.02），评估结果稳定。"
+    deleted = "随访结束时，干预组评分下降 4.0 分（p=0.02），评估结果稳定。"
+
+    rep_cons = audit_dehedge.audit_revision(orig, ev, consolidated)
+    assert rep_cons["passed"] is True
+    assert "12" in rep_cons["integrity"]["reduced_frequency_numbers"]
+    assert any("12" in w for w in rep_cons["warnings"])
+
+    rep_del = audit_dehedge.audit_revision(orig, ev, deleted)
+    assert rep_del["passed"] is False
+    assert "12" in rep_del["integrity"]["missing_numbers"]
+
+
+def test_write_w06_outputs_validates_cited_material_ids(tmp_path: Path) -> None:
+    """Astra probe 5: nonexistent material_id in evidence is rejected when case materials are supplied."""
+    case_dir = tmp_path / "case_c01"
+    (case_dir / "materials").mkdir(parents=True)
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "C01",
+                "question_id": "DW02",
+                "task": "润色讨论",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (case_dir / "materials" / "evidence.md").write_text(SAMPLE_EVIDENCE_ZH, encoding="utf-8")
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    rev_file = tmp_path / "revised.txt"
+    rev_file.write_text(SAMPLE_REVISED_ZH, encoding="utf-8")
+
+    bad_ev = tmp_path / "bad_ev.json"
+    bad_ev.write_text(
+        json.dumps([{"material_id": "E999_FAKE", "supports": "虚构材料编号"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "result.json"
+
+    rc_bad = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(rev_file),
+            "--evidence-json",
+            str(bad_ev),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert rc_bad == 2
+    assert not out_path.exists()
+
+    # Valid material_id (e.g. E1 from evidence.md and materials/evidence.md) passes
+    good_ev = tmp_path / "good_ev.json"
+    good_ev.write_text(
+        json.dumps(
+            [
+                {"material_id": "E1", "supports": "单中心非随机队列"},
+                {"material_id": "materials/evidence.md", "supports": "完整研究记录"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    rc_good = write_w06_outputs.main(
+        [
+            "--case-json",
+            str(case_dir / "case.json"),
+            "--revised-file",
+            str(rev_file),
+            "--evidence-json",
+            str(good_ev),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert rc_good == 0
+    assert out_path.is_file()
+
+
