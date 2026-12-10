@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Bohrium_Live-75.05%20pts%20%C2%B7%204%2F5%20(eval%20153171)-16a34a?style=flat-square&logo=github" alt="Bohrium Live 75.05 pts · 4/5 (eval 153171)" />
+  <img src="https://img.shields.io/badge/Bohrium_Best-75.05%20pts%20%C2%B7%205%2F5%20submitted-16a34a?style=flat-square&logo=github" alt="Bohrium historical best 75.05 pts · 5/5 submissions used" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Dependencies-Pure%20Stdlib%20(Zero%20cv2)-0ea5e9?style=flat-square" alt="Pure Python Stdlib" />
   <img src="https://img.shields.io/badge/Pytest-24%2F24%20Passed-22c55e?style=flat-square&logo=pytest&logoColor=white" alt="Pytest 24/24 Passed" />
@@ -29,7 +29,7 @@
 ---
 
 > **Bohrium AI Product Challenge (Dec 2026) — W06 赛道实测战绩**
-> 当前 Live 得分 **`75.05 pts`**（`4/5` 提交额度，第 4 次提交 `#153171` 得分 `68.27`）。全套 `skill/` 仅包含 **7 个纯 UTF-8 文本文件（`84.9 KB`）**，100% Python 标准库零外部依赖，本地 **`24 / 24` pytest 全绿**，严格遵循 DW02 输出契约 v0.6。
+> 历史最高 **75.05 分**（v2，`75b4a22`）。2026-12-10 17:39:13（UTC+8）的榜单排名为 **第 12 / 22**。提交额度已用 **5 / 5**，第五次提交 `#153792` 待复核，暂无终分。全套 `skill/` 包含 **7 个纯 UTF-8 文本文件（84.9 KB）**，只使用 Python 标准库，本地 **24 / 24** 项 pytest 通过。
 
 <a id="highlights"></a>
 ## ✨ 核心亮点：删去多余退让，留下必要限定，零失真去冗不夸大
@@ -157,12 +157,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 skill/scripts/write_w06_outputs.py \
 <a id="benchmarks"></a>
 ## 📊 真实评测、演进轨迹与本地验证
 
-### 1. Bohrium 在线实时榜单（Dec 2026）
+### 1. Bohrium 榜单与评测记录（2026 年 12 月）
 
 | 指标 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
-| **Live Score** | **`75.05 pts`** | 纯标准库去冗审计与 v0.6 契约闭环已确认 Live 成绩 |
-| **Quota Used** | **`4 / 5`** | 第 4 次提交 `#153171` 已出分，本地候选未提交 |
+| **第五次评测 `#153792`** | **待复核，暂无终分** | 2026-12-10 17:38:53（UTC+8）状态为 `pending_review` / `evaluation_error`。执行日志为 `Harbor Verifier Failure`（`return_code=1`，`timed_out=False`）。 |
+| **历史最高** | **75.05 分** | v2，提交 `75b4a22` |
+| **榜单排名** | **第 12 / 22** | 2026-12-10 17:39:13（UTC+8）官方榜单快照 |
+| **已用提交额度** | **5 / 5** | 第五次提交已取得回执 |
 
 ### 2. 版本演进轨迹（对应真实 Git 提交）
 
@@ -172,6 +174,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 skill/scripts/write_w06_outputs.py \
 | **`v2`** | `75b4a22` | 修复缺失可选 `uncertainties.json` 崩溃（优雅回退 `[]`）；新增有据独立局限豁免与否定词脱落极性检查 |
 | **`v3`** | `41d6695` | 上线 **单位变更/不等号反转/阴性终点翻转硬拦截**、引语豁免与重复数字频次 `WARN` 分级、零关键词隐蔽设疑规范及 DW02 单一权威输出 |
 | **`v4`** | `abafe52` | 完善 6 类冗余防御清理变换、DW02 文件+回复双通道零分叉交付、`material_id` 路径/锚点归一化（同时硬拦截 `fake_table.csv`/`M99`）与稻草人修辞数字非阻断 `WARN` 分流 |
+| **`v5`** | `af66082` | 用试删分句判断必要限定，DW02 交付单一 JSON 文件，收窄阴性结果误报并校验引用路径 |
 
 ### 3. 本地自动化验证命令与实测结果
 
