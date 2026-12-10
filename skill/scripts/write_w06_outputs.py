@@ -176,8 +176,13 @@ def build_and_write_output(
 
 def _load_json_arg(json_str: str | None, json_path: Path | None, default: Any) -> Any:
     if json_path is not None:
-        return json.loads(json_path.read_text(encoding="utf-8"))
-    if json_str is not None:
+        if not json_path.exists():
+            return default
+        raw = json_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return default
+        return json.loads(raw)
+    if json_str is not None and json_str.strip():
         return json.loads(json_str)
     return default
 

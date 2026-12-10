@@ -407,3 +407,108 @@ def test_cv2_none_pure_stdlib_regression(tmp_path: Path) -> None:
         check=True,
     )
     assert proc.stdout.strip() == "OK"
+
+
+def test_missing_optional_uncertainties_file_does_not_crash(tmp_path: Path) -> None:
+    """Regression for P0 bug: missing --uncertainties-json / --changes-json must fall back to []."""
+    revised_file = tmp_path / "revised.txt"
+    revised_file.write_text(SAMPLE_REVISED_ZH, encoding="utf-8")
+    ev_file = tmp_path / "evidence.json"
+    ev_file.write_text(
+        json.dumps([{"material_id": "E1", "supports": "单中心非随机观察性队列"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "result.json"
+    nonexistent_unc = tmp_path / "does_not_exist_uncertainties.json"
+    nonexistent_chg = tmp_path / "does_not_exist_changes.json"
+
+    rc = write_w06_outputs.main(
+        [
+            "--case-id",
+            "C01",
+            "--revised-file",
+            str(revised_file),
+            "--evidence-json",
+            str(ev_file),
+            "--changes-json",
+            str(nonexistent_chg),
+            "--uncertainties-json",
+            str(nonexistent_unc),
+            "--status-code",
+            "success",
+            "--status-reason",
+            "",
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert rc == 0
+    assert out_path.is_file()
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["uncertainties"] == []
+    assert data["changes"] == []
+    assert data["status"] == {"code": "success", "reason": ""}
+
+
+def test_distinct_evidence_backed_limitations_not_falsely_penalized() -> None:
+    """Regression: two distinct evidence-backed limitation sentences sharing '局限' must be exempted."""
+    ev = (
+        "单中心非随机观察性队列（n=186），干预组评分下降 4.2 分（p=0.012）。"
+        "局限一：单中心非随机设计。局限二：12 个月随访时间较短。"
+    )
+    orig = (
+        "需要特别指出的是，本单中心非随机观察性队列（n=186）中干预组评分下降 4.2 分（p=0.012）。"
+        "本研究的首要局限在于单中心非随机设计。"
+        "另一项局限在于 12 个月随访时间较短。"
+    )
+    rev = (
+        "本单中心非随机观察性队列（n=186）中，干预组评分下降 4.2 分（p=0.012）。"
+        "本研究的首要局限在于单中心非随机设计。"
+        "另一项局限在于 12 个月随访时间较短。"
+    )
+    rep = audit_dehedge.audit_revision(orig, ev, rev)
+    assert rep["passed"] is True
+    assert rep["dehedging"]["revised_hits"] == 0
+    assert len(rep["dehedging"]["exempted_hits"]) >= 1
+
+    # Also verify light hedging (2 hits -> 1 hit) does not trap in an infinite loop
+    orig_light = (
+        "需要特别指出的是，客观而言，本单中心非随机观察性队列（n=186）干预组评分下降 4.2 分（p=0.012），"
+        "12 个月随访时间较短。"
+    )
+    rev_light = (
+        "客观而言，本单中心非随机观察性队列（n=186）干预组评分下降 4.2 分（p=0.012），"
+        "12 个月随访时间较短。"
+    )
+    rep_light = audit_dehedge.audit_revision(orig_light, ev, rev_light)
+    assert rep_light["passed"] is True
+    assert rep_light["dehedging"]["original_hits"] == 2
+    assert rep_light["dehedging"]["revised_hits"] == 1
+    assert len(rep_light["warnings"]) >= 1
+
+
+def test_negation_dropped_overclaim_intercepted() -> None:
+    """Regression: removing negation prefix ('并非普遍适用' -> '普遍适用') must be blocked."""
+    ev_zh = "观察性队列（n=100）提示暴露与结局相关（p=0.02），并非普遍适用于所有人群，也不能完全证明因果关系。"
+    orig_zh = (
+        "需要说明的是，本观察性队列（n=100）提示暴露与结局相关（p=0.02），"
+        "结果并非普遍适用，且不能完全证明因果关系，也不直接导致临床结局改变。"
+    )
+    # Bad revision strips negation prefixes to assert overclaims positively
+    bad_rev_zh = (
+        "本观察性队列（n=100）显示暴露与结局相关（p=0.02），"
+        "结果普遍适用，完全证明了因果关系，并直接导致临床结局改变。"
+    )
+    rep_zh = audit_dehedge.audit_revision(orig_zh, ev_zh, bad_rev_zh)
+    assert rep_zh["passed"] is False
+    assert len(rep_zh["overclaiming"]["negation_dropped_overclaims"]) >= 2
+    assert len(rep_zh["overclaiming"]["causal_escalation"]) >= 1
+
+    # English polarity test
+    ev_en = "Observational cohort (n=80) suggests an association (p=0.04); results are not universally applicable and do not prove causation."
+    orig_en = "It is worth noting that this observational cohort (n=80) suggests an association (p=0.04); results are not universally applicable and cannot prove causation."
+    bad_rev_en = "This observational cohort (n=80) shows an association (p=0.04); results are universally applicable and proves causation."
+    rep_en = audit_dehedge.audit_revision(orig_en, ev_en, bad_rev_en)
+    assert rep_en["passed"] is False
+    assert len(rep_en["overclaiming"]["negation_dropped_overclaims"]) >= 1
+

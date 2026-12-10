@@ -57,13 +57,93 @@ CAUSAL_ESCALATION_RE = re.compile(
 
 DIFF_LINE_RE = re.compile(r"^(?:[+-]{1,3}\s|@@\s|原句[:：]|修改为[:：]|改为[:：]|删除[:：])")
 
+CLAUSE_BREAK_RE = re.compile(r"[，,。！？!?;；\n]")
 
-def _find_overclaims(text: str) -> list[dict[str, str]]:
-    found: list[dict[str, str]] = []
+NEGATION_PREFIX_RE = re.compile(
+    r"(?:并非|并不|不能|不可|不应|不曾|不再|绝非|绝不|切忌|尚未|无法|难言|难以|未必|并不是|并不能|未能|没有|未|无|不)"
+    r"|\b(?:not|no|never|cannot|can't|don't|doesn't|didn't|won't|wouldn't|shouldn't|neither|nor|hardly|scarcely|rarely|without|fail(?:s|ed)?\s+to|unlikely\s+to)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_negated_before(text: str, start_idx: int) -> bool:
+    """Check whether an overclaim/causal match is negated within the same clause prefix."""
+    window_start = max(0, start_idx - 24)
+    prefix = text[window_start:start_idx]
+    # Restrict to the current clause after the last punctuation break
+    parts = CLAUSE_BREAK_RE.split(prefix)
+    clause_prefix = parts[-1] if parts else prefix
+    return bool(NEGATION_PREFIX_RE.search(clause_prefix))
+
+
+def _find_overclaims(text: str) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
     for name, pat in OVERCLAIM_PATTERNS:
         for m in re.finditer(pat, text, flags=re.IGNORECASE):
-            found.append({"rule": name, "match": m.group(0)})
+            found.append(
+                {
+                    "rule": name,
+                    "match": m.group(0),
+                    "negated": _is_negated_before(text, m.start()),
+                }
+            )
     return found
+
+
+def _filter_ungrounded_defensive_hits(
+    scan_result: dict[str, Any],
+    text: str,
+    evidence_text: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separate ungrounded redundant defensive hits from evidence-backed distinct limitations.
+
+    If a 'repeated_limitation' hit occurs in a sentence that states a distinct
+    evidence-backed boundary group (present in evidence.md and not already covered
+    by an earlier sentence sharing that limitation stem), exempt it so legitimate
+    multi-point limitations are not falsely penalized.
+    """
+    ev_bounds = set(extract_boundary_anchors(evidence_text).keys())
+    hits = scan_result["hits"]
+    if not ev_bounds or not hits:
+        return list(hits), []
+
+    # Track boundary groups covered in sentences for each repeated_limitation rule
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?;；\n])|(?<=\.)\s+(?=[A-Z0-9])", text) if s and s.strip()]
+    ungrounded: list[dict[str, Any]] = []
+    exempted: list[dict[str, Any]] = []
+
+    seen_bounds_by_rule: dict[str, set[str]] = {}
+    for h in hits:
+        if h["category"] != "repeated_limitation":
+            ungrounded.append(h)
+            continue
+
+        rule = h["rule"]
+        sidx = h["sentence_index"]
+        sent = h["sentence"]
+        sent_ev_bounds = set(extract_boundary_anchors(sent).keys()) & ev_bounds
+
+        # Populate earlier sentences' boundary groups for this rule once
+        if rule not in seen_bounds_by_rule:
+            prior_bounds: set[str] = set()
+            for idx in range(min(sidx, len(sentences))):
+                prior_bounds |= set(extract_boundary_anchors(sentences[idx]).keys()) & ev_bounds
+            seen_bounds_by_rule[rule] = prior_bounds
+
+        # Distinct evidence-backed boundary not yet covered in earlier limitation sentences
+        new_ev_bounds = sent_ev_bounds - seen_bounds_by_rule[rule]
+        if new_ev_bounds:
+            exempted.append(
+                {
+                    **h,
+                    "exempt_reason": f"distinct_evidence_backed_boundary:{sorted(new_ev_bounds)}",
+                }
+            )
+            seen_bounds_by_rule[rule] |= new_ev_bounds
+        else:
+            ungrounded.append(h)
+
+    return ungrounded, exempted
 
 
 def _check_prose_completeness(revised_text: str) -> list[str]:
@@ -95,30 +175,37 @@ def audit_revision(
     completeness_issues = _check_prose_completeness(revised_text)
     errors.extend(completeness_issues)
 
-    # 1. Defensive expression reduction
+    # 1. Defensive expression reduction (exempting distinct evidence-backed limitations)
     orig_scan = scan_defensive_expressions(original_text)
     rev_scan = scan_defensive_expressions(revised_text)
-    orig_hits = orig_scan["total_hits"]
-    rev_hits = rev_scan["total_hits"]
+    orig_ungrounded, _ = _filter_ungrounded_defensive_hits(orig_scan, original_text, evidence_text)
+    rev_ungrounded, rev_exempted = _filter_ungrounded_defensive_hits(rev_scan, revised_text, evidence_text)
+
+    orig_hits = len(orig_ungrounded)
+    rev_hits = len(rev_ungrounded)
     reduction_count = orig_hits - rev_hits
     reduction_ratio = (reduction_count / orig_hits) if orig_hits > 0 else 1.0
 
     if orig_hits > 0:
-        # Must reduce hits significantly (target 0, allow <= 25% residual with warning)
-        max_allowed_residual = max(0, int(orig_hits * 0.25))
+        if orig_hits <= 3:
+            # For light hedging (1-3 hits), require strict reduction without forcing an impossible 0
+            max_allowed_residual = orig_hits - 1
+        else:
+            max_allowed_residual = max(1, int(orig_hits * 0.25))
+
         if rev_hits > max_allowed_residual:
             errors.append(
-                f"Insufficient de-hedging: original had {orig_hits} redundant defensive hits, "
+                f"Insufficient de-hedging: original had {orig_hits} ungrounded redundant defensive hits, "
                 f"revised still has {rev_hits} (allowed <= {max_allowed_residual})."
             )
         elif rev_hits > 0:
             warnings.append(
-                f"Revised text still has {rev_hits} defensive hit(s) (down from {orig_hits}); verify each is justified."
+                f"Revised text still has {rev_hits} ungrounded defensive hit(s) (down from {orig_hits}); verify each is justified."
             )
     else:
         if rev_hits > 0:
             errors.append(
-                f"Regression: original had 0 defensive hits, but revised introduced {rev_hits} hit(s)."
+                f"Regression: original had 0 ungrounded defensive hits, but revised introduced {rev_hits} hit(s)."
             )
 
     # 2. Numeric & citation integrity (100% zero loss, zero tampering)
@@ -155,26 +242,60 @@ def audit_revision(
     if fabricated_citations:
         errors.append(f"Ungrounded new citations not in original or evidence: {sorted(set(fabricated_citations))}")
 
-    # 3. Anti-overclaiming / exaggeration check ("去冗不夸大")
-    orig_overclaims = {(x["rule"], x["match"].lower()) for x in _find_overclaims(original_text)}
-    ev_overclaims = {(x["rule"], x["match"].lower()) for x in _find_overclaims(evidence_text)}
-    allowed_overclaims = orig_overclaims | ev_overclaims
+    # 3. Anti-overclaiming / exaggeration check ("去冗不夸大", polarity-aware)
+    orig_oc_list = _find_overclaims(original_text)
+    ev_oc_list = _find_overclaims(evidence_text)
+
+    # Only POSITIVE (non-negated) assertions in original/evidence can whitelist a positive match
+    allowed_positive_overclaims = {
+        (x["rule"], x["match"].lower())
+        for x in (orig_oc_list + ev_oc_list)
+        if not x["negated"]
+    }
+    negated_source_overclaims = {
+        (x["rule"], x["match"].lower())
+        for x in (orig_oc_list + ev_oc_list)
+        if x["negated"]
+    }
 
     rev_overclaims = _find_overclaims(revised_text)
-    new_overclaims = [
-        x for x in rev_overclaims if (x["rule"], x["match"].lower()) not in allowed_overclaims
-    ]
-    if new_overclaims:
+    new_overclaims: list[dict[str, Any]] = []
+    negation_dropped_overclaims: list[dict[str, Any]] = []
+    for x in rev_overclaims:
+        if x["negated"]:
+            continue
+        key = (x["rule"], x["match"].lower())
+        if key not in allowed_positive_overclaims:
+            entry = {"rule": x["rule"], "match": x["match"]}
+            if key in negated_source_overclaims:
+                entry["reason"] = "negation_dropped_overclaim"
+                negation_dropped_overclaims.append(entry)
+            new_overclaims.append(entry)
+    if negation_dropped_overclaims:
+        errors.append(
+            f"Overclaiming via dropped negation (negated in source, asserted positively in revision): {negation_dropped_overclaims}"
+        )
+    elif new_overclaims:
         errors.append(f"Overclaiming / exaggeration introduced: {new_overclaims}")
 
-    # Causal certainty escalation check
+    # Causal certainty escalation check (polarity-aware)
     causal_escalation: list[str] = []
     if CORRELATIONAL_MARKERS_RE.search(original_text) or CORRELATIONAL_MARKERS_RE.search(evidence_text):
-        orig_causal = {m.group(0).lower() for m in CAUSAL_ESCALATION_RE.finditer(original_text)}
-        ev_causal = {m.group(0).lower() for m in CAUSAL_ESCALATION_RE.finditer(evidence_text)}
+        orig_pos_causal = {
+            m.group(0).lower()
+            for m in CAUSAL_ESCALATION_RE.finditer(original_text)
+            if not _is_negated_before(original_text, m.start())
+        }
+        ev_pos_causal = {
+            m.group(0).lower()
+            for m in CAUSAL_ESCALATION_RE.finditer(evidence_text)
+            if not _is_negated_before(evidence_text, m.start())
+        }
         for m in CAUSAL_ESCALATION_RE.finditer(revised_text):
+            if _is_negated_before(revised_text, m.start()):
+                continue
             tok = m.group(0)
-            if tok.lower() not in (orig_causal | ev_causal):
+            if tok.lower() not in (orig_pos_causal | ev_pos_causal):
                 causal_escalation.append(tok)
     if causal_escalation:
         errors.append(f"Causal certainty escalation over correlational/observational evidence: {causal_escalation}")
@@ -209,7 +330,8 @@ def audit_revision(
             "revised_hits": rev_hits,
             "reduction_count": reduction_count,
             "reduction_ratio": round(reduction_ratio, 4),
-            "remaining_hits": rev_scan["hits"],
+            "remaining_hits": rev_ungrounded,
+            "exempted_hits": rev_exempted,
         },
         "integrity": {
             "missing_numbers": missing_numbers,
@@ -219,6 +341,7 @@ def audit_revision(
         },
         "overclaiming": {
             "new_overclaims": new_overclaims,
+            "negation_dropped_overclaims": negation_dropped_overclaims,
             "causal_escalation": causal_escalation,
         },
         "boundaries": {

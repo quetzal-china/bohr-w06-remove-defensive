@@ -20,21 +20,21 @@
 - **`SKILL.md`（核心入口，<190 行）**：定义强制 Step 0（读取 `case.json`、`evidence.md`、`original.txt` 及 `output-contract.md` 并执行自动诊断）到 Step 4（契约输出）的 5 步闭环，明确删除/保留分类规则与降级策略。
 - **`references/DEHEDGE_PLAYBOOK.md`（改写与红线手册）**：系统化总结 5 大类冗余防御性表达（重复免责套话/先立后破、叠床架屋情态弱化、空洞元话语、过度自贬与无据干扰因素、重复局限声明）的识别与改写对照，给出“去冗不夸大”红线示例与必保边界清单。
 - **`scripts/inspect_manuscript.py`（自动诊断脚本）**：纯标准库解析 `case.json` 与全部材料，定位 5 类冗余防御命中句、抽取原稿全部数值与引文、交叉比对 `evidence.md` 识别必须保留的科学边界锚点（`must_preserve`），并报告材料缺口与原稿是否已干净（`appears_already_clean`）。
-- **`scripts/audit_dehedge.py`（确定性修订审计器）**：对比原稿、证据与修订稿，执行五重硬校验——(1) 冗余防御命中数显著下降（目标归零）；(2) 原稿关键数值、区间、单位与引文 100% 零丢失、零篡改且无凭空编造；(3) 拦截新增绝对化夸大词与“相关→因果”越界拔高；(4) 核验全部证据支撑的科学边界与阴性结果未被误删；(5) 拒绝空文本、diff 片段或纯列表冒充完整正文。
-- **`scripts/write_w06_outputs.py`（v0.6 契约写入与强校验器）**：严格校验 `case_id`、`result.text`、`evidence`（每项含 `material_id`/`supports`）、`changes`、`status.code`/`reason`、`uncertainties` 及 `allow_nan=False`，写入 `/app/output/result.json` 并做回读校验。
+- **`scripts/audit_dehedge.py`（确定性修订审计器）**：对比原稿、证据与修订稿，执行五重硬校验——(1) 精准计数无证据支撑的冗余防御命中数显著下降，同时豁免由 `evidence.md` 支撑的独立研究局限分句，避免轻度命中场景误杀或死循环；(2) 原稿关键数值、区间、单位与引文 100% 零丢失、零篡改且无凭空编造；(3) 极性感知反夸大拦截，识别新增绝对化夸大词、“相关→因果”越界拔高，以及通过删除否定前缀（如将“并非普遍适用”“不能完全证明”改为正向断言）造成的过度拔高；(4) 核验全部证据支撑的科学边界与阴性结果未被误删；(5) 拒绝空文本、diff 片段或纯列表冒充完整正文。
+- **`scripts/write_w06_outputs.py`（v0.6 契约写入与强校验器）**：严格校验 `case_id`、`result.text`、`evidence`（每项含 `material_id`/`supports`）、`changes`、`status.code`/`reason`、`uncertainties` 及 `allow_nan=False`，对缺失或为空的可选 JSON 参数文件优雅回退为 `[]` 防止成功路径崩溃，写入 `/app/output/result.json` 并做回读校验。
 
 ## 好效果
 
-我们在本地构建了覆盖完整闭环与对抗边界场景的自动化测试集（`tests/test_w06.py`，12 项用例）与提交包合规检查脚本（`tools/pack_check.py`），在纯标准库环境（`PYTHONDONTWRITEBYTECODE=1`）下实际执行并验证了以下结果：
+我们在本地构建了覆盖完整闭环与对抗边界场景的自动化测试集（`tests/test_w06.py`，15 项用例）与提交包合规检查脚本（`tools/pack_check.py`），在纯标准库环境（`PYTHONDONTWRITEBYTECODE=1`）下实际执行并验证了以下结果：
 
 1. **端到端中英文润色与审计闭环**：在自备中文单中心非随机队列讨论样例上，`inspect_manuscript.py` 检出全部 5 大类共 11 处冗余防御表达及 6 组证据支撑科学边界；改写后经 `audit_dehedge.py` 审计，冗余防御命中降至 0（降幅 100%），全部数值与引文（`186`、`94`、`92`、`12`、`4.2`、`3.1`、`5.3`、`1.8`、`0.012`、`11.7`、`13.0`、`0.68`、`[1]`、`表1`）及非随机/观察性/单中心/短随访/阴性结果/后续建议全部保留，`write_w06_outputs.py` 校验并通过写入标准 v0.6 JSON。英文队列讨论样例同样通过审计（冗余命中从 >=4 降至 0）。
 2. **对抗与边界拦截验证**：
    - 删改原稿数值或丢失引文 `[1]` 时，`audit_dehedge.py` 准确拦截并报告缺失项；
    - 凭空新增未出现在原稿与证据中的引文 `[99]` 或数值 `87.6` 时，准确拦截；
-   - 将“提示具有临床获益”拔高为“完全证明直接导致……普遍适用于所有患者且绝对有效”时，同时触发绝对化夸大与因果越界告警并拒绝通过；
+   - 将“提示具有临床获益”拔高为“完全证明直接导致……普遍适用于所有患者且绝对有效”，或删除否定前缀（如将“并非普遍适用/不能完全证明/not universally applicable”改为正向绝对断言）时，均触发极性感知过夸告警并拒绝通过；
    - 删除“非随机”或“无统计学显著差异”边界时，准确拦截并列出丢失的边界组；
-   - 面对已干净的原稿（0 命中），保持原样并通过审计。
-3. **异常降级与契约健壮性验证**：缺失 `evidence.md` 时，`inspect_manuscript.py` 如实报告 `material_gaps`；`write_w06_outputs.py` 允许合规的 `partial` + 非空 `reason` + `uncertainties` 输出，并拒绝缺失 `reason`/`uncertainties` 的 `partial` 输出、含 `NaN` 的对象、非法 `status.code` 以及 diff 片段冒充正文。
-4. **公开案例结构与纯标准库回归**：成功读取公开数据集 `C01`/`C02`/`C03` 的 `case.json` 并如实报告缺失隐藏材料；在 `sys.modules["cv2"] = None` 环境下三个脚本均正常导入运行；12 项 pytest 全部通过，Harbor 打包规范检查通过。
+   - 两条独立且均有 `evidence.md` 支撑的局限分句同时含“局限”时，审计器自动豁免不误杀；面对已干净的原稿（0 命中）保持原样并通过审计。
+3. **异常降级与契约健壮性验证**：成功路径下若未创建可选的 `uncertainties.json`/`changes.json`，`write_w06_outputs.py` 优雅回退为 `[]` 并正常输出 `result.json`；缺失 `evidence.md` 时，`inspect_manuscript.py` 如实报告 `material_gaps`；`write_w06_outputs.py` 允许合规的 `partial` + 非空 `reason` + `uncertainties` 输出，并拒绝缺失 `reason`/`uncertainties` 的 `partial` 输出、含 `NaN` 的对象、非法 `status.code` 以及 diff 片段冒充正文。
+4. **公开案例结构与纯标准库回归**：成功读取公开数据集 `C01`/`C02`/`C03` 的 `case.json` 并如实报告缺失隐藏材料；在 `sys.modules["cv2"] = None` 环境下三个脚本均正常导入运行；15 项 pytest 全部通过，Harbor 打包规范检查通过。
 
 **已知限制**：脚本中的正则与词表覆盖了中英文科研讨论中最常见的 5 类冗余防御模式与越界拔高表达，但对高度隐晦的跨句语用反讽、复杂语义等价改写或学科特有统计符号仍需由 Agent 结合 `evidence.md` 与 `DEHEDGE_PLAYBOOK.md` 进行逐句语义复核，不能仅依赖脚本自动通过而省略人工/模型语义把关。

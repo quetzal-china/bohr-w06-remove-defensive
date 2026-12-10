@@ -96,11 +96,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 /skills/weekly-skill/scripts/write_w06_outputs
   --changes-json /app/work/changes.json \
   --status-code success \
   --status-reason "" \
-  --uncertainties-json /app/work/uncertainties.json \
   --out /app/output/result.json
 ```
 
-> 若存在材料缺口或冲突，将 `--status-code` 改为 `partial` / `unable_to_determine` 并填写非空 `--status-reason` 与 `--uncertainties-json`。
+> 成功路径默认输出 `"uncertainties": []`，无需创建或传入 `--uncertainties-json`。仅在确有材料缺口或冲突时，才将 `--status-code` 改为 `partial` / `unable_to_determine`，填写非空 `--status-reason`，并额外传入 `--uncertainties-json /app/work/uncertainties.json`（或 `--uncertainties '[...]'`）。
 
 最终回复必须直接给出符合 v0.6 契约的完整 UTF-8 JSON 对象（与 `/app/output/result.json` 一致）：
 
