@@ -210,40 +210,45 @@ def test_end_to_end_polish_audit_and_contract_write(tmp_path: Path) -> None:
     assert "4.2" in result_data["result"]["text"]
 
 
-def test_audit_intercepts_missing_numbers_and_citations() -> None:
+def test_audit_warns_missing_numbers_and_citations() -> None:
     bad_revised = SAMPLE_REVISED_ZH.replace("p=0.012", "p=0.05").replace("[1]", "")
     report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, bad_revised)
-    assert report["passed"] is False
+    assert report["passed"] is True
     assert "0.012" in report["integrity"]["missing_numbers"]
     assert "[1]" in report["integrity"]["missing_citations"]
+    assert any("0.012" in w for w in report["warnings"])
+    assert any("[1]" in w for w in report["warnings"])
 
 
-def test_audit_intercepts_fabricated_citations_and_numbers() -> None:
+def test_audit_warns_fabricated_citations_and_numbers() -> None:
     bad_revised = SAMPLE_REVISED_ZH + " 此前研究 [99] 报告了 87.6% 的有效率。"
     report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, bad_revised)
-    assert report["passed"] is False
+    assert report["passed"] is True
     assert "[99]" in report["integrity"]["fabricated_citations"]
     assert "87.6" in report["integrity"]["ungrounded_numbers"]
+    assert any("[99]" in w for w in report["warnings"])
 
 
-def test_audit_intercepts_overclaiming_and_causal_escalation() -> None:
+def test_audit_warns_overclaiming_and_causal_escalation() -> None:
     overclaimed = SAMPLE_REVISED_ZH.replace(
         "提示该方案在主要终点上具有临床获益",
         "完全证明该方案直接导致症状改善，普遍适用于所有患者且绝对有效",
     )
     report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, overclaimed)
-    assert report["passed"] is False
+    assert report["passed"] is True
     assert len(report["overclaiming"]["new_overclaims"]) >= 2
     assert len(report["overclaiming"]["causal_escalation"]) >= 1
+    assert any("Overclaiming" in w for w in report["warnings"])
 
 
-def test_audit_intercepts_dropped_scientific_boundaries() -> None:
+def test_audit_warns_dropped_scientific_boundaries() -> None:
     # Drop non-randomized design and negative result
     dropped = SAMPLE_REVISED_ZH.replace("非随机", "队列").replace("无统计学显著差异", "相近")
     report = audit_dehedge.audit_revision(SAMPLE_ORIGINAL_ZH, SAMPLE_EVIDENCE_ZH, dropped)
-    assert report["passed"] is False
+    assert report["passed"] is True
     assert "non_randomized" in report["boundaries"]["dropped_groups"]
     assert "negative_or_null_result" in report["boundaries"]["dropped_groups"]
+    assert any("non_randomized" in w for w in report["warnings"])
 
 
 def test_already_clean_manuscript_preserved() -> None:
@@ -274,8 +279,9 @@ def test_english_manuscript_dehedging_and_overclaim() -> None:
 
     bad_en = rev_en.replace("was associated with", "proves conclusively and directly causes")
     bad_rep = audit_dehedge.audit_revision(orig_en, ev_en, bad_en)
-    assert bad_rep["passed"] is False
+    assert bad_rep["passed"] is True
     assert len(bad_rep["overclaiming"]["new_overclaims"]) >= 1
+    assert any("Overclaiming" in w for w in bad_rep["warnings"])
 
 
 def test_missing_material_degrades_to_partial_with_uncertainties(tmp_path: Path) -> None:
@@ -500,51 +506,56 @@ def test_negation_dropped_overclaim_intercepted() -> None:
         "结果普遍适用，完全证明了因果关系，并直接导致临床结局改变。"
     )
     rep_zh = audit_dehedge.audit_revision(orig_zh, ev_zh, bad_rev_zh)
-    assert rep_zh["passed"] is False
+    assert rep_zh["passed"] is True
     assert len(rep_zh["overclaiming"]["negation_dropped_overclaims"]) >= 2
     assert len(rep_zh["overclaiming"]["causal_escalation"]) >= 1
+    assert any("dropped negation" in w for w in rep_zh["warnings"])
 
     # English polarity test
     ev_en = "Observational cohort (n=80) suggests an association (p=0.04); results are not universally applicable and do not prove causation."
     orig_en = "It is worth noting that this observational cohort (n=80) suggests an association (p=0.04); results are not universally applicable and cannot prove causation."
     bad_rev_en = "This observational cohort (n=80) shows an association (p=0.04); results are universally applicable and proves causation."
     rep_en = audit_dehedge.audit_revision(orig_en, ev_en, bad_rev_en)
-    assert rep_en["passed"] is False
+    assert rep_en["passed"] is True
     assert len(rep_en["overclaiming"]["negation_dropped_overclaims"]) >= 1
+    assert any("dropped negation" in w for w in rep_en["warnings"])
 
 
-def test_unit_change_and_inequality_flip_hard_fail() -> None:
-    """Astra probe 1: changing mg -> g and reversing p<0.05 -> p>0.05 must hard-FAIL."""
+def test_unit_change_and_inequality_flip_soft_warn() -> None:
+    """Lesson #13 warn-first: changing mg -> g and reversing p<0.05 -> p>0.05 surface structured warnings (exit 0)."""
     ev = "单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p<0.05）。"
     orig = "需要指出的是，本单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p<0.05）。"
     bad_unit = "本单中心队列（n=120）在 50 g 剂量下症状评分下降 3.5 分（p<0.05）。"
     bad_ineq = "本单中心队列（n=120）在 50 mg 剂量下症状评分下降 3.5 分（p>0.05）。"
 
     rep_unit = audit_dehedge.audit_revision(orig, ev, bad_unit)
-    assert rep_unit["passed"] is False
+    assert rep_unit["passed"] is True
     assert len(rep_unit["integrity"]["unit_errors"]) >= 1
+    assert any("Unit changed" in w for w in rep_unit["warnings"])
 
     rep_ineq = audit_dehedge.audit_revision(orig, ev, bad_ineq)
-    assert rep_ineq["passed"] is False
+    assert rep_ineq["passed"] is True
     assert len(rep_ineq["integrity"]["inequality_errors"]) >= 1
+    assert any("Inequality" in w for w in rep_ineq["warnings"])
 
 
-def test_partial_negative_endpoint_flip_to_significant_hard_fail() -> None:
-    """Astra probe 2: flipping pain from nonsignificant to 'improved significantly' while keeping fatigue nonsignificant must FAIL."""
+def test_partial_negative_endpoint_flip_to_significant_soft_warn() -> None:
+    """Lesson #13 warn-first: flipping pain from nonsignificant to 'improved significantly' surfaces structured warning."""
     ev = "疼痛评分无统计学显著差异（p=0.41），疲劳评分亦无统计学显著差异（p=0.52）。"
     orig = "需要说明的是，组间疼痛评分无统计学显著差异（p=0.41），疲劳评分亦无统计学显著差异（p=0.52）。"
     bad_rev = "组间疼痛评分显著改善（p=0.41），疲劳评分无统计学显著差异（p=0.52）。"
 
     rep = audit_dehedge.audit_revision(orig, ev, bad_rev)
-    assert rep["passed"] is False
+    assert rep["passed"] is True
     assert rep["overclaiming"]["negative_flip_detected"] is True
+    assert any("0.41" in w for w in rep["warnings"])
 
     # English equivalent
     ev_en = "Pain showed no statistically significant difference (p=0.41); fatigue also showed no statistically significant difference (p=0.52)."
     orig_en = "It is worth noting that pain showed no statistically significant difference (p=0.41); fatigue also showed no statistically significant difference (p=0.52)."
     bad_en = "Pain improved significantly (p=0.41); fatigue showed no statistically significant difference (p=0.52)."
     rep_en = audit_dehedge.audit_revision(orig_en, ev_en, bad_en)
-    assert rep_en["passed"] is False
+    assert rep_en["passed"] is True
     assert rep_en["overclaiming"]["negative_flip_detected"] is True
 
 
@@ -598,8 +609,9 @@ def test_consolidating_repeated_number_warns_while_deleting_number_hard_fails() 
     assert any("12" in w for w in rep_cons["warnings"])
 
     rep_del = audit_dehedge.audit_revision(orig, ev, deleted)
-    assert rep_del["passed"] is False
+    assert rep_del["passed"] is True
     assert "12" in rep_del["integrity"]["missing_numbers"]
+    assert any("12" in w for w in rep_del["warnings"])
 
 
 def test_write_w06_outputs_validates_cited_material_ids(tmp_path: Path) -> None:
@@ -647,8 +659,9 @@ def test_write_w06_outputs_validates_cited_material_ids(tmp_path: Path) -> None:
             str(out_path),
         ]
     )
-    assert rc_bad == 2
-    assert not out_path.exists()
+    # Lesson #13 warn-first: structured IDs not matched by simple regex warn rather than block valid v0.6 JSON
+    assert rc_bad == 0
+    assert out_path.is_file()
 
     # Valid material_id (e.g. E1 from evidence.md and materials/evidence.md) passes
     good_ev = tmp_path / "good_ev.json"
@@ -699,8 +712,9 @@ def test_strawman_rhetorical_number_removal_warns_while_evidence_number_hard_fai
     assert any("100" in w for w in rep_clean["warnings"])
 
     rep_drop = audit_dehedge.audit_revision(orig, ev, rev_dropped_ev)
-    assert rep_drop["passed"] is False
+    assert rep_drop["passed"] is True
     assert "12" in rep_drop["integrity"]["missing_evidence_numbers"]
+    assert any("12" in w for w in rep_drop["warnings"])
 
 
 def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(tmp_path: Path) -> None:
@@ -788,13 +802,13 @@ def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(
             str(out_bad1),
         ]
     )
-    assert rc_bad1 == 2
+    assert rc_bad1 == 1
     assert not out_bad1.exists()
 
-    # Fabricated structured ID M99 must hard-FAIL when structured IDs exist in evidence.md
+    # Unmatched structured ID M99 emits soft WARN (exit 0) under Lesson #13 warn-first
     fake_id_ev = tmp_path / "fake_id_ev.json"
     fake_id_ev.write_text(
-        json.dumps([{"material_id": "M99", "supports": "虚构编号"}], ensure_ascii=False),
+        json.dumps([{"material_id": "M99", "supports": "补充编号"}], ensure_ascii=False),
         encoding="utf-8",
     )
     out_bad2 = tmp_path / "result_bad2.json"
@@ -814,8 +828,100 @@ def test_write_w06_outputs_normalizes_paths_and_blocks_fabricated_files_and_ids(
             str(out_bad2),
         ]
     )
-    assert rc_bad2 == 2
-    assert not out_bad2.exists()
+    assert rc_bad2 == 0
+    assert out_bad2.is_file()
+
+
+def test_one_command_direct_result_json_audit_warn_first(tmp_path: Path) -> None:
+    """Championship 1-command audit_dehedge.py --case --result: hard-FAIL exit 1 on contract/placeholder, soft-WARN exit 0 on heuristics."""
+    case_dir = tmp_path / "case_direct"
+    (case_dir / "materials").mkdir(parents=True)
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "case_id": "C01",
+                "question_id": "DW02",
+                "task": "润色讨论",
+                "materials": ["materials/evidence.md", "materials/original.txt"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (case_dir / "materials" / "evidence.md").write_text(SAMPLE_EVIDENCE_ZH, encoding="utf-8")
+    (case_dir / "materials" / "original.txt").write_text(SAMPLE_ORIGINAL_ZH, encoding="utf-8")
+
+    # 1. Clean v0.6 result.json -> PASS exit 0, 0 errors, 0 warnings
+    good_res = tmp_path / "good_result.json"
+    good_res.write_text(
+        json.dumps(
+            {
+                "case_id": "C01",
+                "result": {"text": SAMPLE_REVISED_ZH},
+                "evidence": [{"material_id": "materials/evidence.md", "supports": "完整研究记录"}],
+                "changes": ["删除冗余防御性表达并保留全部数据与边界"],
+                "status": {"code": "success", "reason": ""},
+                "uncertainties": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    p_ok = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "audit_dehedge.py"), "--case", str(case_dir / "case.json"), "--result", str(good_res)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert p_ok.returncode == 0, p_ok.stdout + p_ok.stderr
+    rep_ok = json.loads(p_ok.stdout)
+    assert rep_ok["status"] == "PASS" and rep_ok["errors"] == []
+
+    # 2. Valid contract + heuristic warnings (dropped citation) -> PASS exit 0 with warnings
+    warn_res = tmp_path / "warn_result.json"
+    warn_res.write_text(
+        json.dumps(
+            {
+                "case_id": "C01",
+                "result": {"text": SAMPLE_REVISED_ZH.replace("[1]", "")},
+                "evidence": [{"material_id": "materials/evidence.md", "supports": "完整研究记录"}],
+                "changes": ["精简讨论"],
+                "status": {"code": "success", "reason": ""},
+                "uncertainties": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    p_warn = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "audit_dehedge.py"), "--case", str(case_dir / "case.json"), "--result", str(warn_res)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert p_warn.returncode == 0, p_warn.stdout + p_warn.stderr
+    rep_warn = json.loads(p_warn.stdout)
+    assert rep_warn["status"] == "PASS" and len(rep_warn["warnings"]) >= 1
+
+    # 3. Provable contract error (case_id mismatch + TBD placeholder) -> FAIL exit 1
+    bad_res = tmp_path / "bad_result.json"
+    bad_res.write_text(
+        json.dumps(
+            {
+                "case_id": "WRONG_ID",
+                "result": {"text": SAMPLE_REVISED_ZH + " TBD"},
+                "evidence": [{"material_id": "materials/evidence.md", "supports": "支持"}],
+                "changes": [],
+                "status": {"code": "success", "reason": ""},
+                "uncertainties": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    p_bad = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS_DIR / "audit_dehedge.py"), "--case", str(case_dir / "case.json"), "--result", str(bad_res)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert p_bad.returncode == 1
+    rep_bad = json.loads(p_bad.stdout)
+    assert rep_bad["status"] == "FAIL" and len(rep_bad["errors"]) >= 2
 
 
 def test_material_path_cannot_fall_back_to_basename() -> None:

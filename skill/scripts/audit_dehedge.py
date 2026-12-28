@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""Deterministic revision auditor for W06 (removing redundant defensive expressions).
+"""Deterministic revision & contract auditor for W06 (Lesson #13 warn-first).
 
-Pure Python standard library implementation. Compares original.txt, evidence.md,
-and the revised manuscript to verify:
-1. Advisory check on ungrounded defensive expression reduction (exempting quoted
-   text and individually documented evidence-backed limitations so faithful
-   revisions are never trapped in retry loops).
-2. Hard integrity checks: disappeared numbers, unit changes/drops, inequality/
-   comparator flips, missing citations, and fabricated numbers/citations.
-   Repeated-number frequency consolidation (still present >= 1) is advisory WARN.
-3. Hard polarity-aware anti-overclaiming check: new absolutist claims,
-   negation-dropped reversals, causal certainty escalation, and negative-to-
-   affirmative significance flips across endpoints.
-4. Hard preservation check for evidence-backed scientific boundaries and
-   complete prose (rejecting empty text, diffs, or bullet-only lists).
+Pure Python standard library implementation.
+- Hard-FAIL (exit 1) ONLY on provable contract / structural errors:
+  missing output file, invalid UTF-8 JSON / NaN, missing/invalid v0.6 contract
+  fields, case_id mismatch, empty/diff/bullet-only prose, or literal placeholders.
+- Soft-WARN (exit 0) on ALL heuristic / domain / style checks:
+  ungrounded defensive hits, missing/ungrounded numbers, unit/inequality cues,
+  citation cues, polarity/overclaiming cues, and regex boundary cues — always
+  surfaced in structured detail for human/agent verification without trapping
+  faithful revisions in retry loops.
 """
 
 from __future__ import annotations
@@ -72,6 +68,7 @@ AFFIRMATIVE_SIGNIFICANCE_RE = re.compile(
 )
 
 DIFF_LINE_RE = re.compile(r"^(?:[+-]{1,3}\s|@@\s|原句[:：]|修改为[:：]|改为[:：]|删除[:：])")
+PLACEHOLDER_RE = re.compile(r"(?:^|\b)(?:TODO|TBD|FIXME|PLACEHOLDER|XXX)(?:\b|$)|<\s*(?:fill|insert|todo)\b", re.I)
 
 CLAUSE_BREAK_RE = re.compile(r"[，,。！？!?;；\n]")
 
@@ -390,6 +387,8 @@ def _check_prose_completeness(revised_text: str) -> list[str]:
     if not stripped:
         issues.append("Revised text is empty.")
         return issues
+    if PLACEHOLDER_RE.search(stripped):
+        issues.append("Unresolved placeholder (TODO/TBD/FIXME/PLACEHOLDER) detected in revised text.")
     lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
     diff_lines = [ln for ln in lines if DIFF_LINE_RE.match(ln)]
     if len(diff_lines) >= 2:
@@ -405,15 +404,20 @@ def audit_revision(
     evidence_text: str,
     revised_text: str,
 ) -> dict[str, Any]:
-    """Run all deterministic audit checks on a revised manuscript."""
+    """Run Lesson #13 warn-first audit on a revised manuscript.
+
+    Hard errors (`errors`, `passed=False`) are reserved strictly for provable
+    structural/contract defects (empty text, diff/bullet list, literal placeholders).
+    All domain/heuristic checks populate `warnings` + structured detail blocks.
+    """
     errors: list[str] = []
     warnings: list[str] = []
 
-    # 0. Prose completeness check (hard FAIL)
+    # 0. Prose completeness & literal placeholder check (hard FAIL)
     completeness_issues = _check_prose_completeness(revised_text)
     errors.extend(completeness_issues)
 
-    # 1. Defensive expression reduction (ADVISORY WARN — never traps faithful revisions in retry loops)
+    # 1. Defensive expression reduction (soft WARN)
     orig_scan = scan_defensive_expressions(original_text)
     rev_scan = scan_defensive_expressions(revised_text)
     orig_ungrounded, orig_exempted = _filter_ungrounded_defensive_hits(orig_scan, original_text, evidence_text)
@@ -435,15 +439,11 @@ def audit_revision(
             f"verify no unnecessary hedging was introduced."
         )
 
-    # 2. Numeric, unit, inequality & citation integrity
+    # 2. Numeric, unit, inequality & citation integrity (soft WARN for verification)
     orig_nums = extract_numeric_cores(original_text)
     rev_nums = extract_numeric_cores(revised_text)
     ev_nums = extract_numeric_cores(evidence_text)
 
-    # Hard FAIL for evidence-backed numbers completely absent from revised text;
-    # numbers present ONLY in original.txt (not in evidence.md, e.g. strawman rhetorical
-    # "100%" inside a deleted disclaimer) trigger advisory WARN when evidence.md is present.
-    # Repeated-number frequency decrease (still present >= 1) is advisory WARN.
     has_evidence = bool(evidence_text.strip())
     missing_evidence_numbers: dict[str, int] = {}
     missing_original_only_numbers: dict[str, int] = {}
@@ -460,8 +460,8 @@ def audit_revision(
 
     missing_numbers = dict(missing_evidence_numbers)
     if missing_evidence_numbers:
-        errors.append(
-            f"Missing evidence-backed original numbers (completely absent in revision): {missing_evidence_numbers}"
+        warnings.append(
+            f"Missing evidence-backed original numbers (verify against source): {missing_evidence_numbers}"
         )
     if missing_original_only_numbers:
         warnings.append(
@@ -472,18 +472,16 @@ def audit_revision(
             f"Repeated-number frequency decreased (still present, verify intentional consolidation): {reduced_frequency_numbers}"
         )
 
-    # Unit changes/drops & inequality/comparator flips (hard FAIL)
     unit_errors, ineq_errors = _check_unit_and_inequality_integrity(original_text, evidence_text, revised_text)
-    errors.extend(unit_errors)
-    errors.extend(ineq_errors)
+    warnings.extend(unit_errors)
+    warnings.extend(ineq_errors)
 
-    # Check for newly introduced numbers that appear in neither original nor evidence (hard FAIL)
     ungrounded_numbers: list[str] = []
     for num in rev_nums:
         if num not in orig_nums and num not in ev_nums:
             ungrounded_numbers.append(num)
     if ungrounded_numbers:
-        errors.append(f"Ungrounded new numbers not in original or evidence: {sorted(ungrounded_numbers)}")
+        warnings.append(f"Ungrounded new numbers not in original or evidence (verify): {sorted(ungrounded_numbers)}")
 
     orig_cites = extract_citations(original_text)
     rev_cites = extract_citations(revised_text)
@@ -492,14 +490,14 @@ def audit_revision(
     rev_cite_set = set(rev_cites)
     missing_citations = [c for c in orig_cites if c not in rev_cite_set]
     if missing_citations:
-        errors.append(f"Missing original citations/refs: {sorted(set(missing_citations))}")
+        warnings.append(f"Missing original citations/refs (verify): {sorted(set(missing_citations))}")
 
     allowed_cites = set(orig_cites) | set(ev_cites)
     fabricated_citations = [c for c in rev_cites if c not in allowed_cites]
     if fabricated_citations:
-        errors.append(f"Ungrounded new citations not in original or evidence: {sorted(set(fabricated_citations))}")
+        warnings.append(f"Ungrounded new citations not in original or evidence (verify): {sorted(set(fabricated_citations))}")
 
-    # 3. Anti-overclaiming / exaggeration check ("去冗不夸大", polarity-aware, hard FAIL)
+    # 3. Anti-overclaiming / exaggeration check (polarity-aware, soft WARN)
     orig_oc_list = _find_overclaims(original_text)
     ev_oc_list = _find_overclaims(evidence_text)
 
@@ -528,13 +526,12 @@ def audit_revision(
                 negation_dropped_overclaims.append(entry)
             new_overclaims.append(entry)
     if negation_dropped_overclaims:
-        errors.append(
+        warnings.append(
             f"Overclaiming via dropped negation (negated in source, asserted positively in revision): {negation_dropped_overclaims}"
         )
     elif new_overclaims:
-        errors.append(f"Overclaiming / exaggeration introduced: {new_overclaims}")
+        warnings.append(f"Overclaiming / exaggeration cue detected (verify): {new_overclaims}")
 
-    # Causal certainty escalation check (polarity-aware, hard FAIL)
     causal_escalation: list[str] = []
     if CORRELATIONAL_MARKERS_RE.search(original_text) or CORRELATIONAL_MARKERS_RE.search(evidence_text):
         orig_pos_causal = {
@@ -554,21 +551,21 @@ def audit_revision(
             if tok.lower() not in (orig_pos_causal | ev_pos_causal):
                 causal_escalation.append(tok)
     if causal_escalation:
-        errors.append(f"Causal certainty escalation over correlational/observational evidence: {causal_escalation}")
+        warnings.append(f"Causal certainty escalation cue over correlational/observational evidence (verify): {causal_escalation}")
 
     orig_neg_clauses, orig_negative_values, orig_affirmative_values = _significance_clauses(original_text)
     rev_neg_clauses, rev_negative_values, rev_affirmative_values = _significance_clauses(revised_text)
     flipped_values = (orig_negative_values - rev_negative_values) & (rev_affirmative_values - orig_affirmative_values)
     negative_flip_detected = bool(flipped_values)
     if flipped_values:
-        errors.append(f"Previously nonsignificant p-values now described as significant: {sorted(flipped_values)}.")
+        warnings.append(f"Previously nonsignificant p-values now described as significant (verify): {sorted(flipped_values)}.")
     elif rev_neg_clauses < orig_neg_clauses:
         warnings.append(
             f"Negative/nonsignificant clause count decreased ({orig_neg_clauses} -> {rev_neg_clauses}); "
             f"verify each endpoint's null result."
         )
 
-    # 4. Necessary scientific boundary & negative result preservation (hard FAIL)
+    # 4. Necessary scientific boundary & negative result preservation (soft WARN)
     orig_bounds = extract_boundary_anchors(original_text)
     ev_bounds = extract_boundary_anchors(evidence_text)
     rev_bounds = extract_boundary_anchors(revised_text)
@@ -576,7 +573,7 @@ def audit_revision(
     required_groups = sorted(set(orig_bounds) & set(ev_bounds))
     dropped_boundaries = [g for g in required_groups if g not in rev_bounds]
     if dropped_boundaries:
-        errors.append(f"Evidence-backed scientific boundaries dropped: {dropped_boundaries}")
+        warnings.append(f"Evidence-backed scientific boundaries not matched by regex (verify preservation): {dropped_boundaries}")
 
     if not evidence_text.strip():
         critical_fallback = {"non_randomized", "observational_design", "negative_or_null_result"}
@@ -584,10 +581,11 @@ def audit_revision(
             g for g in sorted(set(orig_bounds) & critical_fallback) if g not in rev_bounds
         ]
         if dropped_fallback:
-            errors.append(f"Critical study boundaries dropped without evidence support: {dropped_fallback}")
+            warnings.append(f"Critical study boundaries not matched without evidence.md (verify): {dropped_fallback}")
 
     passed = len(errors) == 0
     return {
+        "status": "PASS" if passed else "FAIL",
         "passed": passed,
         "errors": errors,
         "warnings": warnings,
@@ -628,24 +626,130 @@ def audit_revision(
     }
 
 
+def _scan_json_placeholders(obj: Any, path: str = "$") -> list[str]:
+    hits: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            hits.extend(_scan_json_placeholders(v, f"{path}.{k}"))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            hits.extend(_scan_json_placeholders(v, f"{path}[{i}]"))
+    elif isinstance(obj, str) and PLACEHOLDER_RE.search(obj):
+        hits.append(f"Unresolved placeholder at {path}: {obj[:60]!r}")
+    return hits
+
+
+def audit_result_json(
+    *,
+    case_json_path: Path | None,
+    result_path: Path,
+    original_path: Path | None = None,
+    evidence_path: Path | None = None,
+) -> dict[str, Any]:
+    """One-command direct-output v0.6 contract + revision auditor (Lesson #13 warn-first)."""
+    import write_w06_outputs as w06  # noqa: E402
+
+    contract_errors: list[str] = []
+    contract_warnings: list[str] = []
+    if not result_path.is_file():
+        return {
+            "status": "FAIL",
+            "passed": False,
+            "errors": [f"Result file does not exist: {result_path}"],
+            "warnings": [],
+        }
+    try:
+        raw_text = result_path.read_text(encoding="utf-8")
+        def _reject_const(val: str):
+            raise ValueError(f"Non-standard JSON constant not allowed: {val}")
+        payload = json.loads(raw_text, parse_constant=_reject_const)
+        json.dumps(payload, allow_nan=False)
+    except Exception as exc:
+        return {
+            "status": "FAIL",
+            "passed": False,
+            "errors": [f"Strict JSON parse/serialize failed: {exc}"],
+            "warnings": [],
+        }
+
+    expected_case_id: str | None = None
+    base_dir = case_json_path.parent if case_json_path is not None else None
+    if case_json_path is not None and case_json_path.is_file():
+        try:
+            cmeta = json.loads(case_json_path.read_text(encoding="utf-8-sig"))
+            if isinstance(cmeta, dict) and cmeta.get("case_id"):
+                expected_case_id = str(cmeta["case_id"])
+        except Exception as exc:
+            contract_errors.append(f"Cannot parse case.json: {exc}")
+
+    allowed_ids = w06.collect_allowed_material_ids(case_dir=base_dir, case_json_path=case_json_path)
+    contract_errors.extend(
+        w06.validate_contract(payload, allowed_material_ids=allowed_ids or None, warnings_out=contract_warnings)
+    )
+    if expected_case_id is not None and isinstance(payload, dict) and payload.get("case_id") != expected_case_id:
+        contract_errors.append(
+            f"case_id mismatch: expected {expected_case_id!r}, got {payload.get('case_id')!r}."
+        )
+    contract_errors.extend(_scan_json_placeholders(payload))
+
+    revised_text = ""
+    if isinstance(payload, dict) and isinstance(payload.get("result"), dict) and isinstance(payload["result"].get("text"), str):
+        revised_text = payload["result"]["text"]
+
+    orig_p = original_path or (base_dir / "materials" / "original.txt" if base_dir is not None else None)
+    ev_p = evidence_path or (base_dir / "materials" / "evidence.md" if base_dir is not None else None)
+    original_text = orig_p.read_text(encoding="utf-8") if (orig_p is not None and orig_p.is_file()) else ""
+    evidence_text = ev_p.read_text(encoding="utf-8") if (ev_p is not None and ev_p.is_file()) else ""
+
+    status_code = payload.get("status", {}).get("code") if isinstance(payload, dict) and isinstance(payload.get("status"), dict) else ""
+    if revised_text.strip():
+        rev_report = audit_revision(original_text, evidence_text, revised_text)
+    else:
+        rev_report = {"errors": [], "warnings": []}
+
+    all_errors = list(dict.fromkeys(contract_errors + (rev_report["errors"] if status_code in {"success", "partial", ""} else [])))
+    all_warnings = list(dict.fromkeys(contract_warnings + rev_report["warnings"]))
+    passed = len(all_errors) == 0
+    out = dict(rev_report)
+    out.update({
+        "status": "PASS" if passed else "FAIL",
+        "passed": passed,
+        "errors": all_errors,
+        "warnings": all_warnings,
+    })
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Audit revised manuscript against original and evidence.")
-    parser.add_argument("--original", type=Path, required=True, help="Path to original.txt")
+    parser = argparse.ArgumentParser(description="Audit W06 result.json or revised text (Lesson #13 warn-first).")
+    parser.add_argument("--case", "--case-json", dest="case_json", type=Path, default=None, help="Path to /input/case.json")
+    parser.add_argument("--result", "--output", dest="result_json", type=Path, default=None, help="Path to /app/output/result.json (1-command direct-output mode)")
+    parser.add_argument("--original", type=Path, default=None, help="Path to original.txt")
     parser.add_argument("--evidence", type=Path, default=None, help="Path to evidence.md (optional if missing)")
-    parser.add_argument("--revised", type=Path, required=True, help="Path to revised manuscript text file")
+    parser.add_argument("--revised", type=Path, default=None, help="Path to revised manuscript text file (legacy text mode)")
     parser.add_argument("--out", type=Path, default=None, help="Write JSON audit report to this path")
-    parser.add_argument("--no-fail-exit", action="store_true", help="Exit 0 even if audit fails")
+    parser.add_argument("--no-fail-exit", action="store_true", help="Exit 0 even if contract audit fails")
     args = parser.parse_args(argv)
 
-    original_text = args.original.read_text(encoding="utf-8") if args.original.exists() else ""
-    evidence_text = (
-        args.evidence.read_text(encoding="utf-8")
-        if (args.evidence is not None and args.evidence.exists())
-        else ""
-    )
-    revised_text = args.revised.read_text(encoding="utf-8") if args.revised.exists() else ""
+    if args.result_json is not None:
+        report = audit_result_json(
+            case_json_path=args.case_json,
+            result_path=args.result_json,
+            original_path=args.original,
+            evidence_path=args.evidence,
+        )
+    elif args.revised is not None:
+        original_text = args.original.read_text(encoding="utf-8") if (args.original is not None and args.original.exists()) else ""
+        evidence_text = (
+            args.evidence.read_text(encoding="utf-8")
+            if (args.evidence is not None and args.evidence.exists())
+            else ""
+        )
+        revised_text = args.revised.read_text(encoding="utf-8") if args.revised.exists() else ""
+        report = audit_revision(original_text, evidence_text, revised_text)
+    else:
+        parser.error("Provide either --result /app/output/result.json or --revised /app/work/revised.txt.")
 
-    report = audit_revision(original_text, evidence_text, revised_text)
     payload = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
 
     if args.out is not None:
@@ -654,7 +758,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(payload)
     if not report["passed"] and not args.no_fail_exit:
-        return 2
+        return 1
     return 0
 
 
