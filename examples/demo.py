@@ -168,12 +168,12 @@ def run_demo(out_dir: Path | None = None) -> int:
         assert all(counts[k] >= 1 for k in counts), f"Expected all 5 categories hit: {counts}"
         assert inspect_report["material_gaps"] == []
 
-        # Stage 1: Negative blocking test on sloppy / overclaiming revision
+        # Stage 1: Warn-first diagnostic scan on sloppy / overclaiming revision
         bad_report = audit_dehedge.audit_revision(DEMO_ORIGINAL_TXT, DEMO_EVIDENCE_MD, BAD_OVERCLAIMING_REVISION)
         (work_dir / "bad_audit_report.json").write_text(
             json.dumps(bad_report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
         )
-        assert bad_report["passed"] is False, "Expected defective revision to FAIL hard audit"
+        assert bad_report["passed"] is True and len(bad_report["warnings"]) >= 5, "Expected defective revision to emit structured warnings"
 
         # Stage 2: Clean pass on surgical de-hedged revision
         clean_report = audit_dehedge.audit_revision(DEMO_ORIGINAL_TXT, DEMO_EVIDENCE_MD, CLEAN_SURGICAL_REVISION)
@@ -186,6 +186,7 @@ def run_demo(out_dir: Path | None = None) -> int:
 
         # Stage 3: Contract validation (negative fabricated ID check + valid DW02 JSON write)
         allowed_ids = write_w06_outputs.collect_allowed_material_ids(case_json_path=case_json_path)
+        fake_id_warnings: list[str] = []
         fake_id_errors = write_w06_outputs.validate_contract(
             {
                 "case_id": "DEMO-W06",
@@ -199,8 +200,9 @@ def run_demo(out_dir: Path | None = None) -> int:
                 "uncertainties": [],
             },
             allowed_material_ids=allowed_ids,
+            warnings_out=fake_id_warnings,
         )
-        assert len(fake_id_errors) == 2, f"Expected 2 fabricated material_id errors, got: {fake_id_errors}"
+        assert len(fake_id_errors) == 1 and len(fake_id_warnings) == 1, f"Expected 1 fake file error + 1 structured ID warning, got: {fake_id_errors}, {fake_id_warnings}"
 
         result_path = work_dir / "result.json"
         written = write_w06_outputs.build_and_write_output(

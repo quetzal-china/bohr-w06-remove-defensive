@@ -133,9 +133,11 @@ def _classify_material_id(
     mid: str,
     allowed_material_ids: set[str],
 ) -> tuple[str, str]:
-    """Classify a cited material_id against allowed_material_ids.
+    """Classify a cited material_id against allowed_material_ids (Lesson #13 warn-first).
 
     Returns (level, message) where level is 'ok', 'warn', or 'error'.
+    Only explicitly nonexistent filenames with extensions hard-error; structured IDs
+    and custom labels emit advisory warnings so valid contracts are never blocked.
     """
     raw = mid.strip()
     base, base_rel = _normalize_material_id(raw)
@@ -143,7 +145,7 @@ def _classify_material_id(
     if any(c and c in allowed_material_ids for c in candidates):
         return "ok", ""
 
-    # Hard-FAIL: explicit filename with extension not in available materials
+    # Explicit filename with extension not in available materials -> provable nonexistent file
     if EXPLICIT_FILE_EXT_RE.search(base_rel):
         return (
             "error",
@@ -151,13 +153,13 @@ def _classify_material_id(
             f"(available: {sorted(allowed_material_ids)}).",
         )
 
-    # Hard-FAIL: explicit numbered structured ID (e.g. M99, E999_FAKE) when structured IDs exist
+    # Structured ID not matched by simple header regex -> soft WARN (avoid blocking custom section IDs)
     has_structured_in_allowed = any(STRUCTURED_ID_RE.match(a) for a in allowed_material_ids)
     if STRUCTURED_ID_RE.match(base) and has_structured_in_allowed:
         return (
-            "error",
-            f"material_id '{raw}' is not among structured IDs in case materials "
-            f"(available: {sorted(a for a in allowed_material_ids if STRUCTURED_ID_RE.match(a))}).",
+            "warn",
+            f"material_id '{raw}' not matched among extracted IDs in case materials "
+            f"(available: {sorted(a for a in allowed_material_ids if STRUCTURED_ID_RE.match(a))}); verify against source.",
         )
 
     # Non-blocking warning for custom human-readable labels (e.g. "研究记录-1", "表1")
@@ -388,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return 1
 
     print(json.dumps(loaded, ensure_ascii=False, indent=2, allow_nan=False))
     return 0

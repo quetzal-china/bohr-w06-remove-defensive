@@ -17,24 +17,22 @@
 
 本 Skill 采用“精炼入口指令 + 专业改写手册 + 三个纯 Python 标准库确定性脚本”的模块化结构，无外部依赖、无网络需求，可直接复用于任意符合 `case.json` 规范的科研写作案例：
 
-- **`SKILL.md`（核心入口）**：从读取材料到交付，给出试删分句的判断方法、保留边界和降级策略。诊断与审计脚本用于定位核对项。
+- **`SKILL.md`（精炼契约优先入口）**：以“试删分句检验 + 5 类冗余模式 + 必保科学边界 + 去冗不夸大红线”构建 3 步轻量化流程；DW02 直接写入 `/app/output/result.json` 并通过一步审计脚本核验，辅助脚本均严格按需可选。
 - **`references/DEHEDGE_PLAYBOOK.md`（改写与红线手册）**：系统化总结 5 大类冗余防御性表达（重复免责套话/先立后破、叠床架屋情态弱化、空洞元话语、过度自贬与无据干扰因素、重复局限声明）的识别与改写对照，给出“去冗不夸大”红线示例与必保边界清单。
-- **`scripts/inspect_manuscript.py`（自动诊断脚本）**：纯标准库解析 `case.json` 与全部材料，定位 5 类冗余防御命中句、抽取原稿全部数值与引文、交叉比对 `evidence.md` 识别必须保留的科学边界锚点（`must_preserve`），并报告材料缺口与原稿是否已干净（`appears_already_clean`）。
-- **`scripts/audit_dehedge.py`（修订审计器）**：检查数值、单位、不等号、引文、结论极性及边界锚点。阴性分句数量下降时提示核对终点，同一 p 值对应的阴性表述被替换成肯定显著时报告错误。风格命中和重复数字频次下降均为提示。
-- **`scripts/write_w06_outputs.py`（v0.6 契约写入与强校验器）**：严格校验 `case_id`、`result.text`、`evidence`（每项含 `material_id`/`supports`）、`changes`、`status.code`/`reason`、`uncertainties` 及 `allow_nan=False`，对缺失或为空的可选 JSON 参数文件优雅回退为 `[]` 防止成功路径崩溃，写入 `/app/output/result.json` 并做回读校验。
+- **`scripts/inspect_manuscript.py`（可选自动诊断脚本）**：纯标准库解析 `case.json` 与全部材料，定位 5 类冗余防御命中句、抽取原稿全部数值与引文、交叉比对 `evidence.md` 识别必须保留的科学边界锚点（`must_preserve`），并报告材料缺口与原稿是否已干净（`appears_already_clean`）。
+- **`scripts/audit_dehedge.py`（一步契约与修订审计器，warn-first）**：支持直接审计 `/app/output/result.json` 与 `/input/case.json`（及兼容原文本模式）——严格遵循 warn-first 原则，仅对可证明契约/结构错误（v0.6 契约缺失、非法 `NaN`、空稿/diff 冒充正文、未替换占位符）返回退出码 1；对数值、单位、不等号、引文、结论极性、科学边界及风格命中输出结构化软告警（退出码 0），精准提示复核且绝不因合理科学改写触发死循环返工。
+- **`scripts/write_w06_outputs.py`（可选 v0.6 契约写入器）**：校验 `case_id`、`result.text`、`evidence`、`changes`、`status`、`uncertainties` 及 `allow_nan=False`，对缺失或为空的可选 JSON 参数优雅回退为 `[]`，对自定义标签或非标准分段编号给温和提示而不误阻断合规交付。
 
 ## 好效果
 
-本地运行了 `tests/test_w06.py` 的 24 项测试、`tools/pack_check.py` 和 `examples/demo.py`。这些检查使用合成样例和公开案例元数据。
+本地运行了 `tests/test_w06.py` 的全部自动化测试、`tools/pack_check.py` 和 `examples/demo.py`（均为本地合成样例与公开案例元数据实测，不虚构官方评测分数）：
 
-1. **端到端中英文润色与审计闭环**：在自备中文单中心非随机队列讨论样例上，`inspect_manuscript.py` 检出全部 5 大类共 11 处冗余防御表达及 6 组证据支撑科学边界；改写后经 `audit_dehedge.py` 审计，冗余防御命中降至 0（降幅 100%），全部数值与引文（`186`、`94`、`92`、`12`、`4.2`、`3.1`、`5.3`、`1.8`、`0.012`、`11.7`、`13.0`、`0.68`、`[1]`、`表1`）及非随机/观察性/单中心/短随访/阴性结果/后续建议全部保留，`write_w06_outputs.py` 校验并通过写入标准 v0.6 JSON。英文队列讨论样例同样通过审计（冗余命中从 >=4 降至 0）。
-2. **对抗与边界拦截验证**：
-   - 删除原稿和研究记录共有的数值或丢失引文 `[1]` 时，审计器报告缺失项。合并相同数值或删除原稿独有的数值时，提示复核；
-   - 凭空新增未出现在原稿与证据中的引文 `[99]` 或数值 `87.6` 时，准确拦截；
-   - 将“提示具有临床获益”拔高为“完全证明直接导致……普遍适用于所有患者且绝对有效”，或删除否定前缀（如将“并非普遍适用/不能完全证明/not universally applicable”改为正向绝对断言）时，均触发极性感知过夸告警并拒绝通过；
-   - 删除“非随机”或“无统计学显著差异”边界时，准确拦截并列出丢失的边界组；
-   - 两条独立且均有 `evidence.md` 支撑的局限分句同时含“局限”时，审计器自动豁免不误杀；面对已干净的原稿（0 命中）保持原样并通过审计。
-3. **异常降级与契约健壮性验证**：成功路径下若未创建可选的 `uncertainties.json`/`changes.json`，`write_w06_outputs.py` 优雅回退为 `[]` 并正常输出 `result.json`；缺失 `evidence.md` 时，`inspect_manuscript.py` 如实报告 `material_gaps`；`write_w06_outputs.py` 允许合规的 `partial` + 非空 `reason` + `uncertainties` 输出，并拒绝缺失 `reason`/`uncertainties` 的 `partial` 输出、含 `NaN` 的对象、非法 `status.code` 以及 diff 片段冒充正文。
+1. **端到端中英文润色与一步审计闭环**：在自备中文单中心非随机队列讨论样例上，`inspect_manuscript.py` 检出全部 5 大类共 11 处冗余防御表达及 6 组证据支撑科学边界；改写后经 `audit_dehedge.py`（支持 `--case/--result` 一步直审及 `--original/--evidence/--revised` 文本审计）检验，冗余防御命中降至 0（降幅 100%），全部数值与引文（`186`、`94`、`92`、`12`、`4.2`、`3.1`、`5.3`、`1.8`、`0.012`、`11.7`、`13.0`、`0.68`、`[1]`、`表1`）及非随机/观察性/单中心/短随访/阴性结果/后续建议零告警通过。英文队列讨论样例同样通过审计（冗余命中从 >=4 降至 0）。
+2. **Warn-First 契约硬拦截与领域软告警验证**：
+   - 缺失契约字段、`case_id` 不符、非法 `NaN`、`TBD`/`TODO` 占位符、空稿或 diff/列表冒充完整正文时，`audit_dehedge.py` 与 `write_w06_outputs.py` 确定性返回硬错误（退出码 `1`）；
+   - 删除证据共有数值、丢失/编造引文、单位篡改（`50 mg -> 50 g`）、不等号反转（`p<0.05 -> p>0.05`）、极性反转/因果拔高、阴性终点翻转为显著改善及正则未匹配边界均由 `audit_dehedge.py` 精准捕获并输出结构化软告警（`warnings` + 详细诊断字段，退出码 `0`），既定位风险又避免因合法改写陷入死循环返工；
+   - 两条独立且均有 `evidence.md` 支撑的局限分句与锁定引文自动豁免；面对已干净原稿（0 命中）保持原样并零告警通过。
+3. **异常降级与契约健壮性验证**：成功路径下若未创建可选的 `uncertainties.json`/`changes.json`，`write_w06_outputs.py` 优雅回退为 `[]` 并正常输出 `result.json`；缺失 `evidence.md` 时，`inspect_manuscript.py` 如实报告 `material_gaps`；`write_w06_outputs.py` 允许合规的 `partial` + 非空 `reason` + `uncertainties` 输出，拒绝缺失 `reason`/`uncertainties` 的 `partial` 输出、虚构文件名（如 `fake_table.csv`）、含 `NaN` 对象、非法 `status.code` 以及 diff 片段冒充正文。
 4. **新增回归与公开案例结构**：合并两项阴性结果时，独立的肯定结果不再触发误报。引用实际路径可以通过，引用含同名文件的虚构路径会被拒绝。三个公开 `case.json` 可读取，缺少的材料按实际情况报告。
 
 **已知限制**：脚本中的正则与词表覆盖了中英文科研讨论中最常见的 5 类冗余防御模式与越界拔高表达，但对高度隐晦的跨句语用反讽、复杂语义等价改写或学科特有统计符号仍需由 Agent 结合 `evidence.md` 与 `DEHEDGE_PLAYBOOK.md` 进行逐句语义复核，不能仅依赖脚本自动通过而省略人工/模型语义把关。

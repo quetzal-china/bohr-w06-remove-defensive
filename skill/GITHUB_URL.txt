@@ -1,1 +1,1 @@
-https://github.com/quetzal-china/bohr-w06-remove-defensive
+https://github.com/quetzal-china/bohr-w06-remove-defensive/tree/e94cd5ce10bc9f0fa08426f8258df6a2f04ddcc2/skill
