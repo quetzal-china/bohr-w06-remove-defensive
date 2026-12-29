@@ -2,7 +2,7 @@
   <title id="title">W06 manuscript revision pipeline</title>
   <desc id="desc">Four stages from manuscript inspection to clause editing, audit and validation against the DW02 output contract.</desc>
   <style>
-    text{font-family:system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+    text{font-family:'FangSong_GB2312','仿宋_GB2312','FangSong','STFangsong','Georgia','Times New Roman',serif}
     .label,.code{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace}
     .label{font-size:12px;letter-spacing:1.7px;font-weight:700;fill:#563A98}
     .heading{font-size:38px;letter-spacing:-1px;font-weight:750;fill:#17243A}

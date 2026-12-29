@@ -11,7 +11,7 @@
     </pattern>
   </defs>
   <style>
-    text{font-family:system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+    text{font-family:'FangSong_GB2312','仿宋_GB2312','FangSong','STFangsong','Georgia','Times New Roman',serif}
     .label,.bigToken{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace}
     .label{font-size:12px;letter-spacing:2px;font-weight:700;fill:#C4B5FD}
     .headline{font-size:44px;letter-spacing:-1.5px;font-weight:750;fill:#F8FAFC}

@@ -2,7 +2,7 @@
   <title id="title">Remove redundant defensive language</title>
   <desc id="desc">Illustrative before and after excerpts. The revision removes universal disclaimers, unreported seasonal confounding and reader-directed doubt while preserving negative endpoints, units, inequalities and documented design limits.</desc>
   <style>
-    text{font-family:system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+    text{font-family:'FangSong_GB2312','仿宋_GB2312','FangSong','STFangsong','Georgia','Times New Roman',serif}
     .label,.anchor{font-family:'JetBrains Mono',ui-monospace,Consolas,monospace}
     .label{font-size:12px;letter-spacing:1.6px;font-weight:750;fill:#563A98}
     .heading{font-size:38px;letter-spacing:-1px;font-weight:750;fill:#17243A}
